@@ -7,6 +7,13 @@ verified against real traffic; login works against a real server (guest or accou
 > Not affiliated with Haxial Software. Written for interoperability. This repository does **not** contain any Haxial binary or
 > Haxial text: the protocol's shared "story" blob must be extracted from a client you own.
 
+### Proof it works
+
+The official KDX client (on the server owner's machine) showing a user logging in with this library, joining the chat,
+sending a message and disconnecting 3 seconds later:
+
+![The official KDX client's chat window showing "claude has joined the chat", the message "pykdx live test #2 - hello from the Python library", and "claude has disconnected"](docs/images/live-chat-proof.png)
+
 **Status: early development.** The snippet below shows where the API is heading; expect breaking changes.
 
 ```python
