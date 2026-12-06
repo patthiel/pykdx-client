@@ -51,3 +51,29 @@ def test_reply_flag_and_seq_echo():
     seq, wire = w.pack(0xCB, b"x", reply_to=77)
     rec = next(iter(RecordReader(cipher).feed(wire)))
     assert rec.header.is_reply and rec.seq == 77 == seq
+
+
+def test_streamed_record_larger_than_max():
+    import os
+    import pytest
+    from kdx.records import RecordError
+    from kdx.records import Chunk, MAX_RECORD, RecordReader, RecordWriter
+    from kdx.crypto import BlockCipher
+    cipher = BlockCipher(os.urandom(32))
+    big = os.urandom(MAX_RECORD + 1000)
+    # the writer refuses such a body, so build the record by hand
+    from kdx.records import Header, scramble_header
+    hdr = scramble_header(Header(0x19E, 0x10000, 7, len(big)))
+    pad = bytes(-len(big) % 16)
+    wire = cipher.encrypt(hdr + big + pad)
+    wire += RecordWriter(cipher, 1).pack(0x19E, b"")[1]          # empty terminator record
+    rd = RecordReader(cipher, stream_types={0x19E})
+    got, lasts = b"", []
+    for i in range(0, len(wire), 1000):                           # feed in odd-sized pieces
+        for ev in rd.feed(wire[i:i + 1000]):
+            assert isinstance(ev, Chunk)
+            got += ev.data
+            lasts.append(ev.last)
+    assert got == big and lasts[-1] is True and lasts.count(True) == 2
+    with pytest.raises(RecordError):
+        list(RecordReader(cipher).feed(wire))                     # without streaming it is rejected

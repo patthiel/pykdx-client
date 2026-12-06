@@ -74,6 +74,26 @@ class RecordError(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class Chunk:
+    """A piece of a *streamed* record body (see ``RecordReader(stream_types=...)``).
+
+    File downloads send the whole remaining file as ONE record (0x19e) that can be megabytes long, so bodies of
+    streamed types are delivered incrementally instead of being buffered.  ``last`` is True on the final chunk of
+    the record (an empty record gives a single empty chunk with ``last=True``)."""
+    header: Header
+    data: bytes
+    last: bool
+
+    @property
+    def type(self) -> int:
+        return self.header.type
+
+    @property
+    def seq(self) -> int:
+        return self.header.seq
+
+
 class RecordWriter:
     """Builds encrypted records for one direction of a connection."""
 
@@ -104,19 +124,52 @@ class RecordWriter:
 
 
 class RecordReader:
-    """Incremental decoder: ``feed()`` bytes, iterate complete records."""
+    """Incremental decoder: ``feed()`` bytes, iterate complete records.
 
-    def __init__(self, cipher: BlockCipher):
+    Record types in *stream_types* are not buffered: they are yielded as :class:`Chunk` objects as soon as whole
+    16-byte blocks arrive, and may be larger than ``MAX_RECORD``.
+    """
+
+    def __init__(self, cipher: BlockCipher, stream_types=()):
         self._cipher = cipher
         self._buf = bytearray()
+        self._stream_types = frozenset(stream_types)
+        self._cur: Header | None = None      # header of the streamed record in progress
+        self._left = 0                        # padded body bytes still to come
+        self._sent = 0                        # real body bytes already delivered
 
-    def feed(self, data: bytes) -> Iterator[Record]:
+    def feed(self, data: bytes):
         self._buf += data
-        while len(self._buf) >= BLOCK:
+        while True:
+            if self._cur is not None:
+                n = min(len(self._buf), self._left) // BLOCK * BLOCK
+                if n == 0:
+                    return
+                plain = self._cipher.decrypt(bytes(self._buf[:n]))
+                del self._buf[:n]
+                self._left -= n
+                keep = min(len(plain), self._cur.length - self._sent)
+                self._sent += keep
+                last = self._left == 0
+                hdr = self._cur
+                if last:
+                    self._cur = None
+                yield Chunk(hdr, plain[:keep], last)
+                continue
+            if len(self._buf) < BLOCK:
+                return
             hdr = unscramble_header(self._cipher.decrypt(bytes(self._buf[:BLOCK])))
-            if hdr.length > MAX_RECORD:
+            streamed = hdr.type in self._stream_types
+            if hdr.length > MAX_RECORD and not streamed:
                 raise RecordError(f"implausible record length {hdr.length}: wrong key or desynchronised stream")
             padded = (hdr.length + BLOCK - 1) & ~(BLOCK - 1)
+            if streamed:
+                del self._buf[:BLOCK]
+                if padded == 0:
+                    yield Chunk(hdr, b"", True)
+                    continue
+                self._cur, self._left, self._sent = hdr, padded, 0
+                continue
             if len(self._buf) < BLOCK + padded:
                 return
             body = self._cipher.decrypt(bytes(self._buf[BLOCK:BLOCK + padded]))[: hdr.length]

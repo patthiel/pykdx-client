@@ -29,7 +29,7 @@ from typing import AsyncIterator, Callable
 from . import messages as m
 from .crypto import password_key_words
 from .handshake import BlobOffsetError, AUTH_LEN, ROLE_CLIENT, Handshake, Hello
-from .records import RecordReader, RecordWriter
+from .records import Chunk, RecordReader, RecordWriter
 
 DEFAULT_PORT = 10700
 
@@ -49,9 +49,10 @@ class RequestError(KDXError):
 class KDXClient:
     def __init__(self, host: str, port: int = DEFAULT_PORT, *, account: "str | bytes", password: str,
                  blob: bytes, profile: "m.UserEntry | bytes | None" = None, nick: str | None = None, timeout: float = 15.0,
-                 key_words: tuple | None = None):
+                 key_words: tuple | None = None, stream_types=()):
         self.host, self.port, self.account = host, port, account
         self._key_words = key_words if key_words is not None else password_key_words(password)
+        self._stream_types = tuple(stream_types)
         self._blob = blob
         self._profile = profile
         self._nick = nick
@@ -108,7 +109,7 @@ class KDXClient:
         self._writer.write(hs.auth_bytes())
         await self._writer.drain()
         hs.check_auth(await asyncio.wait_for(self._reader.readexactly(AUTH_LEN), self._timeout))
-        self._rec_reader = RecordReader(hs.cipher)
+        self._rec_reader = RecordReader(hs.cipher, self._stream_types)
         self._rec_writer = RecordWriter(hs.cipher)
         self._task = asyncio.create_task(self._read_loop())
 
@@ -130,6 +131,9 @@ class KDXClient:
                 if not data:
                     break
                 for rec in self._rec_reader.feed(data):
+                    if isinstance(rec, Chunk):
+                        self._queue.put_nowait(rec)
+                        continue
                     ev = m.parse_event(rec.type, rec.body, is_reply=rec.header.is_reply, seq=rec.seq)
                     if isinstance(ev, m.ServerInfo):
                         self.server_info = ev
@@ -237,9 +241,92 @@ class KDXClient:
             await self.wait_for(lambda e: isinstance(e, m.ServerInfo))
         info = self.server_info
         tc = KDXClient(self.host, info.file_port or self.port, account=b"\0" + info.session, password="",
-                       blob=self._blob, key_words=struct.unpack("<8I", info.server_id), timeout=self._timeout)
+                       blob=self._blob, key_words=struct.unpack("<8I", info.server_id), timeout=self._timeout,
+                       stream_types=(m.T_DOWNLOAD_DATA,))
         await tc.connect()
         return tc
+
+    async def download_stream(self, path, offset: int = 0):
+        """Async generator for a download on a *transfer connection* (see :meth:`open_transfer`).
+
+        Yields a :class:`kdx.messages.DownloadHeader` first, then the data as ``bytes`` chunks.  The server rounds
+        *offset* down to a multiple of 4096; the real start is ``header.size - total_to_come``, available as the
+        ``start`` attribute of the header after the first chunk is read (``header.start``).
+        """
+        seq, wire = self._rec_writer.pack(m.T_DOWNLOAD, m.DownloadRequest(tuple(path), offset=offset).pack())
+        self._writer.write(wire)
+        await self._writer.drain()
+        header = None
+        while True:
+            ev = await self.next_event(self._timeout)
+            if isinstance(ev, m.ErrorReply):
+                raise RequestError(ev)
+            if isinstance(ev, m.DownloadHeader):
+                header = ev
+                yield header
+                continue
+            if isinstance(ev, Chunk) and ev.type == m.T_DOWNLOAD_DATA:
+                if header is None:
+                    raise KDXError("data before the download header")
+                if header.start is None:
+                    header.start = header.size - ev.header.length   # the server rounded the offset down
+                if ev.data:
+                    yield ev.data
+                if ev.last and ev.header.length == 0:
+                    return            # the data record is followed by an empty one that marks the end
+                continue
+            # anything else on a transfer connection is ignored
+
+    async def download(self, path, offset: int = 0):
+        """Download a file (or the tail of it) and return ``(header, data)``.  Opens its own transfer connection.
+
+        For big files prefer :meth:`download_to`, which does not hold the file in memory."""
+        t = await self.open_transfer()
+        try:
+            header, parts = None, []
+            async for item in t.download_stream(path, offset):
+                if isinstance(item, m.DownloadHeader):
+                    header = item
+                else:
+                    parts.append(item)
+            return header, b"".join(parts)
+        finally:
+            await t.close()
+
+    async def download_to(self, path, local_path, resume: bool = True, progress=None) -> int:
+        """Download into *local_path*, resuming a partial file when *resume* is true.  Returns the file size.
+
+        *progress* is an optional callable ``progress(bytes_done, total)``."""
+        import os
+        have = os.path.getsize(local_path) if resume and os.path.exists(local_path) else 0
+        t = await self.open_transfer()
+        try:
+            header, done = None, 0
+            f = None
+            try:
+                async for item in t.download_stream(path, have):
+                    if isinstance(item, m.DownloadHeader):
+                        header = item
+                        continue
+                    if f is None:
+                        start = header.start
+                        f = open(local_path, "r+b" if os.path.exists(local_path) else "wb")
+                        f.seek(start)
+                        done = start
+                    f.write(item)
+                    done += len(item)
+                    if progress:
+                        progress(done, header.size)
+                if f is None and header is not None:           # empty file, or nothing left to fetch
+                    open(local_path, "ab").close()
+                if f is not None:
+                    f.truncate(header.size)
+            finally:
+                if f is not None:
+                    f.close()
+            return header.size if header else 0
+        finally:
+            await t.close()
 
     async def list_files(self, path=()) -> m.FileList:
         """List a folder of the server's file area; *path* is a sequence of folder names (empty = root)."""

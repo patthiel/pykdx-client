@@ -6,7 +6,7 @@ Only the messages seen in captures are modelled; the rest surface as
 from __future__ import annotations
 
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 # --- record type numbers ---------------------------------------------------
 T_LOGIN = 0x64              # C->S  user profile / login
@@ -43,6 +43,8 @@ T_SET_STATE = 0x6E          # C->S
 T_USER_STATE_CHANGED = 0x6F # S->C
 T_GET_MY_ADDRESS = 0x73     # C->S empty; reply 0x74
 T_YOUR_ADDRESS = 0x74       # S->C
+T_DOWNLOAD_REPLY = 0x19D    # S->C DownloadHeader
+T_DOWNLOAD_DATA = 0x19E     # S->C the data (one record, streamed), then an empty one
 T_DOWNLOAD = 0x19C          # C->S (transfer connection)
 T_CHAT_LEAVE = 0xCC         # C->S  [u32 chat_id]
 T_CHAT_LIST_REQUEST = 0xD6  # C->S  empty body
@@ -906,6 +908,50 @@ class DownloadRequest:
 
 
 @dataclass
+class DownloadHeader:
+    """S->C 0x19d "Download File (R)": what the server is about to send.  Layout decoded from the server
+    (``FUN_08050984``) and checked against two live headers (105 and 106 bytes).  Big-endian::
+
+        0x00 u64 size          full size of the data fork (NOT the amount still to come)
+        0x08 u64 rsrc_size     size of the resource fork (0 on this server)
+        0x10 u64 0
+        0x18 u64 modified      KDX time          0x20 u64 created (equal to modified here)
+        0x28 u64 0             0x30 u32 1 (meaning unknown)   0x34..0x47 zeros
+        0x48 u8 name_len   0x49 u8 type_len   0x4a u8 comment_len   0x4b u8 ?
+        0x4c name, type (a MIME-style string such as ``text/plain`` or ``archive/zip``), comment
+    The data follows as one 0x19e record whose length is ``size`` minus the (4096-aligned) start offset.
+    """
+    size: int
+    rsrc_size: int
+    modified: int
+    created: int
+    name: bytes
+    mime: bytes
+    comment: bytes = b""
+    start: "int | None" = field(default=None, compare=False)   # filled in by the client from the data record
+
+    @classmethod
+    def parse(cls, body: bytes) -> "DownloadHeader":
+        if len(body) < 0x4C:
+            raise ValueError("short")
+        size, rsrc = struct.unpack_from(">QQ", body, 0)
+        modified, created = struct.unpack_from(">QQ", body, 0x18)
+        n, t, c = body[0x48], body[0x49], body[0x4A]
+        if len(body) < 0x4C + n + t + c:
+            raise ValueError("short")
+        p = 0x4C
+        return cls(size, rsrc, modified, created, body[p:p + n], body[p + n:p + n + t], body[p + n + t:p + n + t + c])
+
+    def pack(self) -> bytes:
+        head = bytearray(0x4C)
+        struct.pack_into(">QQ", head, 0, self.size, self.rsrc_size)
+        struct.pack_into(">QQ", head, 0x18, self.modified, self.created)
+        struct.pack_into(">I", head, 0x30, 1)
+        head[0x48], head[0x49], head[0x4A] = len(self.name), len(self.mime), len(self.comment)
+        return bytes(head) + self.name + self.mime + self.comment
+
+
+@dataclass
 class ChatSend:
     """C->S 0xcf: ``[u32 chat_id][u32 0][u32 flags][text]``; ``action=True`` sets flag 0x10000 (emote)."""
     chat_id: int
@@ -975,6 +1021,8 @@ def parse_event(type_: int, body: bytes, *, is_reply: bool = False, seq: int = 0
             return ServerLogo.parse(body)
         if type_ == T_SERVER_BANNER:
             return ServerBanner.parse(body)
+        if type_ == T_DOWNLOAD_REPLY:
+            return DownloadHeader.parse(body)
         if type_ == T_USER_STATE_CHANGED:
             return UserStateChanged.parse(body)
         if type_ == T_YOUR_ADDRESS:

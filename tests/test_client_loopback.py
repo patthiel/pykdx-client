@@ -78,3 +78,60 @@ def test_wrong_password_fails_cleanly():
         server.close()
 
     asyncio.run(scenario())
+
+
+def test_download_stream_and_resume(tmp_path):
+    """A loopback 'transfer server' that streams one big 0x19e record, like the real one."""
+    import os
+    from kdx.records import Header, scramble_header
+    data = os.urandom(300_000)          # bigger than MAX_RECORD: must be streamed
+    pw = "pw"
+
+    async def serve(reader, writer):
+        first = await reader.readexactly(16)
+        rest = await reader.readexactly(Hello.peek_length(first) - 16)
+        hs = Handshake(ROLE_SERVER, b"", password_key_words(pw), synthetic_blob())
+        hs.read_hello(first + rest)
+        writer.write(hs.hello_bytes() + hs.auth_bytes())
+        hs.check_auth(await reader.readexactly(AUTH_LEN))
+        rr, rw = RecordReader(hs.cipher), RecordWriter(hs.cipher)
+        while True:
+            chunk = await reader.read(65536)
+            if not chunk:
+                return
+            for rec in rr.feed(chunk):
+                if rec.type == m.T_DOWNLOAD:
+                    off = struct.unpack(">Q", rec.body[:8])[0] & ~0xFFF      # the server aligns down to 4096
+                    hdr = m.DownloadHeader(len(data), 0, 1, 1, b"f.bin", b"archive/zip")
+                    writer.write(rw.pack(m.T_DOWNLOAD_REPLY, hdr.pack(), reply_to=rec.seq)[1])
+                    body = data[off:]
+                    head = scramble_header(Header(m.T_DOWNLOAD_DATA, 0x10000, rec.seq, len(body)))
+                    writer.write(hs.cipher.encrypt(head + body + bytes(-len(body) % 16)))
+                    writer.write(rw.pack(m.T_DOWNLOAD_DATA, b"", reply_to=rec.seq)[1])
+            await writer.drain()
+
+    async def scenario():
+        server = await asyncio.start_server(serve, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+
+        async def fresh():
+            c = KDXClient("127.0.0.1", port, account="t", password=pw, blob=synthetic_blob(), timeout=5,
+                          stream_types=(m.T_DOWNLOAD_DATA,))
+            await c.connect()
+            return c
+
+        main = await fresh()
+        main.open_transfer = fresh                                    # stand-in for the real second connection
+        header, got = await main.download(("a", "f.bin"))
+        assert got == data and (header.size, header.name, header.mime, header.start) == (len(data), b"f.bin", b"archive/zip", 0)
+        _, tail = await main.download(("a", "f.bin"), offset=250_000)
+        assert tail == data[250_000 & ~0xFFF:]                         # rounded down to a multiple of 4096
+        out = tmp_path / "f.bin"
+        out.write_bytes(data[:100_001])                                # partial file
+        seen = []
+        size = await main.download_to(("a", "f.bin"), str(out), progress=lambda d, t: seen.append(d))
+        assert size == len(data) and out.read_bytes() == data and seen[-1] == len(data)
+        await main.close()
+        server.close()
+
+    asyncio.run(scenario())

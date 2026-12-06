@@ -90,9 +90,9 @@ def test_user_actions_and_transfer_request():
 def test_server_info_transfer_fields():
     body = bytearray(0x4C)
     body[:0x20] = bytes(range(32))
-    struct.pack_into(">II", body, 0x20, 64000, 0x1098)
+    struct.pack_into(">II", body, 0x20, 12345, 0x1098)
     info = m.ServerInfo.parse(bytes(body))
-    assert (info.file_port, info.session, info.server_key[:3]) == (64000, bytes.fromhex("00001098"), b"\0\1\2")
+    assert (info.file_port, info.session, info.server_key[:3]) == (12345, bytes.fromhex("00001098"), b"\0\1\2")
 
 
 def test_names_corrected():

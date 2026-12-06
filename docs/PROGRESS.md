@@ -22,7 +22,7 @@ is in [`../TODO.md`](../TODO.md).
 | Server info, logo bitmap, welcome text | decoded |
 | Chat: join, send, list rooms, user joined/left, topics, invites | decoded; join/send/list verified live |
 | File area: list folders and sub-folders | done |
-| File download over the transfer connection | works live (guest allowed); header decoded only partly |
+| File download over the transfer connection | done: header decoded, streaming, resume (`download`, `download_to`), zip integrity checked |
 | News: list groups, list posts, one post | done |
 | Errors (type 1 records, `RequestError`) | partly named |
 
@@ -41,6 +41,11 @@ state on a server, so they were only checked byte-for-byte against the server's 
 * KDX times are milliseconds since 1900-01-01 UTC.
 * Both programs were built with CodeWarrior (Metrowerks) in the early 2000s: big-endian fields, Pascal strings,
   data/resource forks and type codes are Mac-era conventions.
+
+## Update: downloads
+The 0x19d header is fully mapped (`DownloadHeader`), the record reader can stream a record larger than 256 KiB
+(`Chunk`), and `KDXClient.download` / `download_to` (with resume) were verified live, including a valid-zip check and a
+resumed partial file. `examples/download.py` shows the use.
 
 ## Suggested next steps
 See the "Next" list at the top of `TODO.md`.

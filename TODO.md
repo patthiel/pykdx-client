@@ -4,9 +4,9 @@ Legend: **[BLOCKER]** stops a useful client · **[VERIFY]** modelled but not con
 Evidence so far: 3 captures of a KDX 1600 client, live read-only checks against one 1620 server, and the 1620 Linux server binary. See `docs/PROGRESS.md`.
 
 ## Next (suggested order)
-1. **Downloads end to end**: decode the 0x19d header (sizes, two forks, times, name/type/comment strings; the data and an
-   empty terminating 0x19e record were seen live) and add `KDXClient.download(path)` with resume support. Note the
-   request flag byte at offset 0x17: `0` works for a guest; the official client's default `1` was refused (0x10014).
+1. ~~Downloads end to end~~ **done** (`download`, `download_to` with resume, streaming of big records). Left: test a
+   multi-megabyte file end to end (only the last 100 KiB of a 10 MB file was fetched), the resource fork, what flag 1 /
+   access bit 0x40 mean, the unknown u32 = 1 at offset 0x30 of the header, queueing and speed limits (0x1a3).
 2. **Uploads** (0x19f..0x1a2, queue and resume) - read the server handler `FUN_08051750`.
 3. **Handshake quirk**: find why the server asks for blob offsets beyond the text (see `docs/PROGRESS.md`); the client
    currently retries. Look at the callers that pass the story pointer and length to `FUN_0808529c` (0x08052c8a).
@@ -50,7 +50,8 @@ the 0x64 body is a *user entry* (28-byte header + icon + nick + status text), an
 - [ ] **[VERIFY]** Text encoding (latin-1 vs UTF-8 vs code page) and maximum message length; control characters.
 - [x] File area listing and sub-folders (`list_files`, live-verified); error replies (`RequestError`).
 - [x] Transfer connection handshake (live-verified: connect + list).
-- [ ] Download data flow (0x19c -> 0x19d -> 0x19e stream) needs an account with download rights; then upload (0x19f..0x1a2), file info/comments (0x199/0x19a/0x19b), create/delete/rename/move/copy (0x192-0x198), volume info (0x1a6).
+- [x] Download data flow (0x19c -> 0x19d -> 0x19e stream), resume and a streaming record reader: live-verified.
+- [ ] Then upload (0x19f..0x1a2), file info/comments (0x199/0x19a/0x19b), create/delete/rename/move/copy (0x192-0x198), volume info (0x1a6).
 - [x] News: list groups, list posts (live-verified), pushed posts (0x262, from code).
 - [x] News posting/deleting/fetch-one layouts confirmed from the server code; `post_news`, `delete_post`, `get_post` untested live.
 - [ ] News: create/edit/delete newsgroups (0x258-0x25c), group flag meaning, read/unread tracking.

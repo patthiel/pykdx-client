@@ -24,6 +24,8 @@ async def main():
 asyncio.run(main())
 ```
 
+Download a file: `await c.download_to(("Folder", "file.zip"), "file.zip")` after `login()` (see `examples/download.py`).
+
 Layers (use whichever you need): `kdx.crypto` (password key, Twofish-ECB) -> `kdx.handshake` -> `kdx.records` (framing) ->
 `kdx.messages` (typed bodies) -> `kdx.client.KDXClient` (asyncio). `python -m kdx.capture` decodes pcaps (needs `tshark`).
 

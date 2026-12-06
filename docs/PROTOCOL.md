@@ -264,18 +264,25 @@ handshake, but:
 * the account name field is 5 bytes: `00` + the *session token* (4 bytes, `ServerInfo.session`, bytes 0x24-0x27 of the 0x69 body);
 * the Twofish key is the **server key** itself (the first 32 bytes of the 0x69 body) instead of a password-derived key
   (`ServerInfo.server_key`; words are the key read as 8 little-endian u32);
-* the port is `ServerInfo.file_port` (bytes 0x20-0x23; 0 = the main port). One server reported 64000.
+* the port is `ServerInfo.file_port` (bytes 0x20-0x23; 0 = the main port). A server can use any port here.
 
 Verified live: connecting this way works and a folder listing (0x190) over it returned the same entries as on the main
 connection. The server dispatches a restricted set on such connections: 0x190, 0x192, 0x19c (download), 0x19f (upload) and
 the view-display messages 0x384/0x388/0x389. `KDXClient.open_transfer()` does the handshake.
 
-Download (0x19c, `DownloadRequest`, default flag now 0): see the class docstring. The server (`FUN_08050984`) answers 0x19d (data size, resource
-fork size, times, names, <= 2 KiB) and then 0x19e, a record whose body is the file data, sent in chunks; it clamps the
-start offsets, aligns them to 4096, and queues downloads per user. With the flag byte at 0x17 set to **0** a guest download works: the server answers 0x19d (105 bytes here: 0x00 u64 data
-size, 0x08 u64 resource-fork size, then times, then three length-prefixed strings: name, type text, comment, still to
-be mapped field by field), then one 0x19e record per chunk, then an empty 0x19e record as the end marker. The flag
-value 1 (the official client's default) was refused with 0x10014: it needs an extra access bit (0x40).
+Download (0x19c, `DownloadRequest`, flag byte 0): **verified live** with files of 1 KiB, 5.5 KiB and 100 KiB (the tail of a
+10 MB file), and a downloaded zip passed an integrity test.
+
+1. Client sends 0x19c with a start offset and the path. The server rounds the offset **down to a multiple of 4096**.
+2. Server replies 0x19d (`DownloadHeader`: full size, resource-fork size, modified/created times, name, a MIME-style
+   type, comment).
+3. Server sends the data as **one 0x19e record** whose length is the whole remaining file (so `start = size - length`),
+   followed by an **empty 0x19e record** that marks the end. A multi-megabyte file is therefore a single multi-megabyte
+   record: `RecordReader(stream_types={0x19e})` delivers it as `Chunk`s instead of buffering it.
+4. Resume = request a later offset and append at the returned start. The flag byte at 0x17: 0 works for a guest; 1 (the
+   official client's default) needs an extra access bit (0x40) and was refused with 0x10014.
+
+API: `KDXClient.download(path, offset)`, `download_to(path, local, resume=True, progress=...)`, `download_stream()`.
 
 ## User actions (decoded from the server)
 | Type | Layout |
