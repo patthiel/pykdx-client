@@ -102,3 +102,23 @@ def test_real_capture_icon():
             assert (bmp.width, bmp.height, bmp.bpp, len(bmp.palette)) == (32, 32, 8, 256)
             return
     raise AssertionError("no login record")
+
+
+def test_chat_list_roundtrip_and_live_sample():
+    live = bytes.fromhex(
+        "00000002000000010000000000000000000000000002060d54617665726e466f7220616c6c207573657273000000000200000000"
+        "000000000000000200000a2a566f6963652043686174566f6963652043686174207769746820616e796f6e652077686f206a6f69"
+        "6e7320746869732063686174")
+    lst = m.ChatList.parse(live)
+    assert [(c.chat_id, c.name, c.user_count, c.is_voice) for c in lst.chats] == [
+        (1, b"Tavern", 2, False), (2, b"Voice Chat", 0, True)]
+    assert lst.pack() == live
+    assert isinstance(m.parse_event(m.T_CHAT_LIST, live), m.ChatList)
+
+
+def test_chat_misc():
+    assert m.ChatDeleted.parse(struct.pack(">II", 3, 4)) == m.ChatDeleted(3, 4)
+    body = struct.pack(">QI", 5, 9) + bytes(0x0C) + bytes([2, 3, 1, 0]) + b"hiabcT"
+    inv = m.ChatInvite.parse(body)
+    assert (inv.inviter_id, inv.message, inv.name, inv.topic) == (9, b"hi", b"abc", b"T")
+    assert m.ChatLeave(7).pack() == b"\0\0\0\7"

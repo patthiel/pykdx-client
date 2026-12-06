@@ -23,7 +23,9 @@ the 0x64 body is a *user entry* (28-byte header + icon + nick + status text), an
 - [x] 0x6a = server logo (indexed bitmap, not JPEG), 0x6b = welcome text; neither is acknowledged (`kdx.image`, `ServerLogo`, `ServerBanner`).
 - [x] User list: 0x65 (list), 0x66 (update), 0x67 (join), 0x68 (leave) - see `UserEntry`, `UserUpdate`, `UserLeft`. Still to do: track them in `KDXClient` and expose a roster.
 - [x] Chat join reply, user joined/left a room, chat/emote flag (0xcb/0xcd/0xce/0xcf/0xd0).
-- [ ] Chat rooms: list rooms, topic changes (0xd4), deleted rooms (0xdd), 0xd2/0xd5/0xd7/0xd8/0xdb/0xdf, creating rooms. Handlers are located; layouts not yet decoded.
+- [x] Chat list (0xd6/0xd7, live-verified), deleted chat (0xdd), `KDXClient.list_chats()` / `leave_chat()`.
+- [ ] **[VERIFY]** 0xd4 invitation, 0xd2 notice, set topic (0xd1), invite (0xd3): layouts from code only; test with a second user / admin account.
+- [ ] Decode 0xd5, 0xdb, 0xdf, 0xd8 and the create/edit-chat requests; what the voice-chat flag (0x02) implies (UDP audio?).
 - [x] User icon decoded (32x32 palette image, `UserEntry.icon_bitmap()`); open: formats 1/2/4 never seen, nibble order of 4 bpp, transparency.
 - [ ] Unit of the u64 time in 0xcb (0x3a3676a310e is not a Unix-ms timestamp).
 - [ ] **[VERIFY]** Chat event field 3 (`unknown`) and the two zero fields in `ChatSend` - capture with two users, whispers, actions, emotes.

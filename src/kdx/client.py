@@ -176,6 +176,13 @@ class KDXClient:
     async def join_chat(self, chat_id: int = 1) -> m.ChatJoinReply:
         return await self.request(m.T_CHAT_JOIN, m.ChatJoin(chat_id).pack())
 
+    async def list_chats(self) -> m.ChatList:
+        """Ask the server for its chat rooms (0xd6 -> 0xd7)."""
+        return await self.request(m.T_CHAT_LIST_REQUEST, b"")
+
+    async def leave_chat(self, chat_id: int) -> None:
+        await self._send(m.T_CHAT_LEAVE, m.ChatLeave(chat_id).pack())
+
     async def send_chat(self, chat_id: int, text: str) -> None:
         await self._send(m.T_CHAT_SEND, m.ChatSend(chat_id, text).pack())
 

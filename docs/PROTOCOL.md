@@ -144,10 +144,25 @@ picture is the server's logo, which confirms the RGB palette order. Implemented 
 | 0xcf | C->S | `u32 chat_id, u32 0, u32 flags, text` - flag 0x10000 = action/emote |
 | 0xd0 | S->C | `u32 chat_id, u32 sender_id, u32 flags, text` |
 
-Identified from strings but **not yet decoded**: 0xd2 (chat message with a nick and time), 0xd4 (topic: `"Chat Topic:"`),
-0xdd (`"This chat has been DELETED by ..."`), 0xd5, 0xd7, 0xd8, 0xdb, 0xdf (chat list / chat info), 0xde (client's answer
-to a join with flag 0x02), and many others in the dispatcher (0x72, 0x74, 0x8f, 0x97, 0x99, 0x9b, 0xab, 0xad, 0xb5, 0xb7,
-0x191-0x1fe file/news area?, 0x25b-0x266, 0x323, 0x44e-0x453).
+| 0xcc | C->S | `u32 chat_id` - leave a chat |
+| 0xd6 | C->S | empty - list chats |
+| 0xd7 | S->C | reply to 0xd6: `u32 count` + chat entries (below). **Verified live** |
+| 0xdd | S->C | `u32 chat_id, u32 user_id` - chat deleted by that user |
+| 0xd4 | S->C | invitation to a chat (`ChatInvite`; layout from the code, not seen live) |
+| 0xd2 | S->C | notice about a chat (`ChatNotice`; probably a topic change, not seen live) |
+| 0xd8 | S->C | reply with the same layout as 0xcb (chat created / joined) |
+
+Chat list entry (`ChatInfo`), padded to 4 bytes: `u32 chat_id, u32 sub_id (0 for public chats), u32 0, u16 0, u16 flags,
+u16 user_count, u8 name_len, u8 desc_len, name, description`. Flags: 0x01 private/temporary, 0x02 voice (seen on a
+chat named "Voice Chat"). The join request (0xca) is `[chat_id][sub_id]`, copied from the list entry.
+
+Client requests whose layout is known only from the code and not tested: 0xd1 set topic
+(`u32 chat_id, u32 0, u16 0, u8 len, u8 0, text`), 0xd3 invite users (`u32 chat_id, ..., u16 count, ..., ids, text`),
+0xda ask for editable chat info (`u32 chat_id`, reply 0xdb).
+
+Identified but **not yet decoded**: 0xd5, 0xdb, 0xdf, 0xde (client's answer to a voice join), and many others in the
+dispatcher (0x6c-0x76 user actions, 0x8c-0x9a, 0xaa-0xaf, 0xb4-0xb7, 0x190-0x1a7 and 0x1f6-0x226 file/news areas?,
+0x25b-0x266, 0x2bc-0x2c8, 0x320-0x324, 0x384-0x389, 0x3e8-0x3eb, 0x44d-0x453, 0x1068-0x1069).
 
 ## User icon (the `icon` field of a user entry)
 Decoded from `FUN_00402c50` and checked by rendering the captured icon (a clean 32x32 picture). `kdx.image.parse_icon`.

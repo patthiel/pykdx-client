@@ -23,6 +23,12 @@ T_SERVER_0x6B = 0x6B        # S->C  text banner (ASCII art / welcome text)
 T_CHAT_JOIN = 0xCA          # C->S  [chat_id][0]
 T_CHAT_JOIN_REPLY = 0xCB    # S->C  chat info (contains chat name)
 T_CHAT_SEND = 0xCF          # C->S
+T_CHAT_LEAVE = 0xCC         # C->S  [u32 chat_id]
+T_CHAT_LIST_REQUEST = 0xD6  # C->S  empty body
+T_CHAT_LIST = 0xD7          # S->C  reply to 0xd6
+T_CHAT_NOTICE = 0xD2        # S->C
+T_CHAT_INVITE = 0xD4        # S->C
+T_CHAT_DELETED = 0xDD       # S->C
 T_CHAT_USER_JOINED = 0xCD   # S->C
 T_CHAT_USER_LEFT = 0xCE     # S->C
 T_CHAT_EVENT = 0xD0         # S->C
@@ -349,6 +355,141 @@ class ServerLogo:
         return cls(Bitmap.parse(body))
 
 
+CHAT_PRIVATE = 0x01   # ChatInfo.flags: private/temporary chat (cannot be edited, only deleted)
+CHAT_VOICE = 0x02     # ChatInfo.flags: seen on "Voice Chat"; the client answers a join with a 0xde record
+
+
+@dataclass
+class ChatInfo:
+    """One entry of a chat list (0xd7), decoded from ``FUN_0042fa30`` and checked against a live server.  Big-endian::
+
+        0x00 u32 chat_id          (what you pass to 0xca to join)
+        0x04 u32 sub_id           (second half of the join request; 0 for public chats)
+        0x08 u32 ?                (zero)
+        0x0c u16 ?                (zero)
+        0x0e u16 flags            (CHAT_PRIVATE, CHAT_VOICE)
+        0x10 u16 user_count
+        0x12 u8 name_len (<=63)   0x13 u8 desc_len (<=127)
+        0x14 name, description;  entry padded to 4 bytes
+    """
+    chat_id: int
+    sub_id: int
+    flags: int
+    user_count: int
+    name: bytes
+    description: bytes
+
+    @property
+    def is_private(self) -> bool:
+        return bool(self.flags & CHAT_PRIVATE)
+
+    @property
+    def is_voice(self) -> bool:
+        return bool(self.flags & CHAT_VOICE)
+
+    def pack(self) -> bytes:
+        raw = struct.pack(">IIIHHHBB", self.chat_id, self.sub_id, 0, 0, self.flags, self.user_count,
+                          len(self.name), len(self.description)) + self.name + self.description
+        return raw + bytes(-len(raw) % 4)
+
+
+@dataclass
+class ChatList:
+    """S->C 0xd7 (reply to an empty 0xd6): ``[u32 count][ChatInfo]*``."""
+    chats: list
+
+    @classmethod
+    def parse(cls, body: bytes) -> "ChatList":
+        if len(body) < 4:
+            raise ValueError("short")
+        n = min(struct.unpack_from(">I", body)[0], 0x400)
+        p, out = 4, []
+        for _ in range(n):
+            if len(body) - p < 0x14:
+                raise ValueError("truncated chat list")
+            cid, sub = struct.unpack_from(">II", body, p)
+            flags, count = struct.unpack_from(">HH", body, p + 0x0E)[0], struct.unpack_from(">H", body, p + 0x10)[0]
+            nl, dl = body[p + 0x12], body[p + 0x13]
+            size = (nl + dl + 0x17) & ~3
+            if len(body) - p < size:
+                raise ValueError("truncated chat list")
+            out.append(ChatInfo(cid, sub, flags, count, body[p + 0x14:p + 0x14 + nl], body[p + 0x14 + nl:p + 0x14 + nl + dl]))
+            p += size
+        return cls(out)
+
+    def pack(self) -> bytes:
+        return struct.pack(">I", len(self.chats)) + b"".join(c.pack() for c in self.chats)
+
+
+@dataclass
+class ChatDeleted:
+    """S->C 0xdd: ``[u32 chat_id][u32 user_id]`` - the chat was deleted by that user."""
+    chat_id: int
+    user_id: int
+
+    @classmethod
+    def parse(cls, body: bytes) -> "ChatDeleted":
+        return cls(*struct.unpack(">II", body[:8]))
+
+
+@dataclass
+class ChatInvite:
+    """S->C 0xd4, decoded from ``FUN_0042f620``: an invitation to a chat.  Big-endian::
+
+        0x00 u64 time   0x08 u32 inviter user_id   0x0e u16 / 0x10 u16 (two numbers the client shows)
+        0x18 u8 message_len   0x19 u8 name_len   0x1a u8 topic_len
+        0x1c message, name, topic
+    UNVERIFIED against live traffic (needs a second user).
+    """
+    time: int
+    inviter_id: int
+    message: bytes
+    name: bytes
+    topic: bytes
+
+    @classmethod
+    def parse(cls, body: bytes) -> "ChatInvite":
+        if len(body) < 0x1C:
+            raise ValueError("short")
+        t, inviter = struct.unpack_from(">QI", body, 0)
+        a, b, c = body[0x18], body[0x19], body[0x1A]
+        if len(body) < 0x1C + a + b + c:
+            raise ValueError("short")
+        p = 0x1C
+        return cls(t, inviter, body[p:p + a], body[p + a:p + a + b], body[p + a + b:p + a + b + c])
+
+
+@dataclass
+class ChatNotice:
+    """S->C 0xd2, decoded from ``FUN_0042f2c0``: a notice about a chat from a user (probably a topic change).
+    ``[u64 time][u32 chat_id][u32 user_id][..to 0x18][u8 len_a @0x18][u8 len_b @0x19][..][a, b @0x1c]``.
+    The exact meaning of the two texts is UNVERIFIED."""
+    time: int
+    chat_id: int
+    user_id: int
+    a: bytes
+    b: bytes
+
+    @classmethod
+    def parse(cls, body: bytes) -> "ChatNotice":
+        if len(body) < 0x1C:
+            raise ValueError("short")
+        t, cid, uid = struct.unpack_from(">QII", body, 0)
+        la, lb = body[0x18], body[0x19]
+        if len(body) < 0x1C + la + lb:
+            raise ValueError("short")
+        return cls(t, cid, uid, body[0x1C:0x1C + la], body[0x1C + la:0x1C + la + lb])
+
+
+@dataclass
+class ChatLeave:
+    """C->S 0xcc: ``[u32 chat_id]`` - leave (close) a chat."""
+    chat_id: int
+
+    def pack(self) -> bytes:
+        return struct.pack(">I", self.chat_id)
+
+
 @dataclass
 class ChatSend:
     """C->S 0xcf: ``[u32 chat_id][u32 0][u32 flags][text]``; ``action=True`` sets flag 0x10000 (emote)."""
@@ -419,6 +560,14 @@ def parse_event(type_: int, body: bytes, *, is_reply: bool = False, seq: int = 0
             return ServerLogo.parse(body)
         if type_ == T_SERVER_BANNER:
             return ServerBanner.parse(body)
+        if type_ == T_CHAT_LIST:
+            return ChatList.parse(body)
+        if type_ == T_CHAT_DELETED:
+            return ChatDeleted.parse(body)
+        if type_ == T_CHAT_INVITE:
+            return ChatInvite.parse(body)
+        if type_ == T_CHAT_NOTICE:
+            return ChatNotice.parse(body)
         if type_ == T_CHAT_USER_JOINED:
             return ChatUserJoined.parse(body)
         if type_ == T_CHAT_USER_LEFT:
