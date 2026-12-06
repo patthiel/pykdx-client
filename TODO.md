@@ -8,7 +8,7 @@ Decoded from the Windows exe (`FUN_00403fb0` writer, `FUN_00445440` reader) and 
 the 0x64 body is a *user entry* (28-byte header + icon + nick + status text), and 0x65 is the **user list** made of the same entries (see `kdx.messages.UserEntry`, `docs/PROTOCOL.md`).
 - [x] Field layout, string limits (nick 63, status 127), 4-byte padding in lists; 0x66/0x67/0x68/0x69 layouts.
 - [x] Live-verified (2026-12-06, own server): a stripped entry logs in, joins room 1 and chats.
-- [ ] Meaning of `state` (0x06 sent, 2 = departed, 9 in 0x68), `flags` bits (0x04, 0x02), `icon_id` (0x296a), `color_a/b/c`, and what the icon blob is (1794 bytes, starts `03 ff`, high-entropy: compressed/encrypted?).
+- [ ] Meaning of `state` (0x06 sent, 2 = departed, 9 in 0x68), `flags` bits (0x04, 0x02), `icon_id` (0x296a), `color_a/b/c`, and (the icon blob is now decoded, see below).
       Capture logins with different nick/colour/away/icon settings and diff.
 - [ ] `color_c` = `03ff00` is filled by the server: a user-class colour or an access mask? Capture accounts with different access classes.
 - [ ] With other users online, our entry is NOT first (seen: other user first, us last). `KDXClient` now matches by nick (taking the last match); find the authoritative id (0x69 `+0x20/+0x24`? 0x6c/0x6d?).
@@ -20,9 +20,12 @@ the 0x64 body is a *user entry* (28-byte header + icon + nick + status text), an
 
 ## Step 2 - Decode server data   **[RESEARCH]**
 - [x] 0x69 (131 B) = server info (name, tagline, host:port, version 1620 here): `ServerInfo`. Unknown: first 32 bytes, two u32s.
-- [ ] 0x6a (JPEG), 0x6b (text banner): confirm purpose (logo / MOTD) and whether the client must acknowledge them.
+- [x] 0x6a = server logo (indexed bitmap, not JPEG), 0x6b = welcome text; neither is acknowledged (`kdx.image`, `ServerLogo`, `ServerBanner`).
 - [x] User list: 0x65 (list), 0x66 (update), 0x67 (join), 0x68 (leave) - see `UserEntry`, `UserUpdate`, `UserLeft`. Still to do: track them in `KDXClient` and expose a roster.
-- [ ] Chat rooms: list rooms, join/leave, topic, who is in a room. Only `0xca`/`0xcb` for room 1 is seen.
+- [x] Chat join reply, user joined/left a room, chat/emote flag (0xcb/0xcd/0xce/0xcf/0xd0).
+- [ ] Chat rooms: list rooms, topic changes (0xd4), deleted rooms (0xdd), 0xd2/0xd5/0xd7/0xd8/0xdb/0xdf, creating rooms. Handlers are located; layouts not yet decoded.
+- [x] User icon decoded (32x32 palette image, `UserEntry.icon_bitmap()`); open: formats 1/2/4 never seen, nibble order of 4 bpp, transparency.
+- [ ] Unit of the u64 time in 0xcb (0x3a3676a310e is not a Unix-ms timestamp).
 - [ ] **[VERIFY]** Chat event field 3 (`unknown`) and the two zero fields in `ChatSend` - capture with two users, whispers, actions, emotes.
 - [ ] **[VERIFY]** Private messages: is `user_id` in 0x12d the sender or the recipient? Needs two accounts online.
 - [ ] **[VERIFY]** Text encoding (latin-1 vs UTF-8 vs code page) and maximum message length; control characters.

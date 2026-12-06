@@ -34,7 +34,7 @@ async def fake_server(reader, writer, blob, pw, log):
                 raw = e.pack()
                 writer.write(rw.pack(m.T_LOGIN_REPLY, raw + bytes(-len(raw) % 4))[1])
             elif rec.type == m.T_CHAT_JOIN:
-                writer.write(rw.pack(m.T_CHAT_JOIN_REPLY, struct.pack(">II", 1, 0) + b"Tavern", reply_to=rec.seq)[1])
+                writer.write(rw.pack(m.T_CHAT_JOIN_REPLY, struct.pack(">QIIIHHIHBBBBBB", 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 6, 0, 0, 0) + struct.pack(">I", 0x1073) + b"Tavern", reply_to=rec.seq)[1])
             elif rec.type == m.T_CHAT_SEND:
                 _, _, _ = struct.unpack(">III", rec.body[:12])
                 writer.write(rw.pack(m.T_CHAT_EVENT, struct.pack(">III", 1, 0x1073, 0) + rec.body[12:])[1])

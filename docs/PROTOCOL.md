@@ -74,6 +74,8 @@ Padding bytes: the LE bytes of `x = seq * 0x41c64e6d + 0x3039 (mod 2^32)` repeat
 | 0x65 | S->C | user list | user entries, each padded to 4 bytes; for us the server fills `user_id` and `color_c` (0x1073 and `03ff00` seen) |
 | 0x66 / 0x67 | S->C | user updated / joined | one user entry |
 | 0x68 | S->C | user left | `u32 user_id, u8 reason` (reason 9 = quiet) |
+| 0x6a | S->C | server logo | indexed-colour bitmap, see below (152x40, 8 bpp, 256 colours seen) |
+| 0x6b | S->C | server banner | 4 zero bytes + text (welcome / MOTD, often ASCII art) |
 | 0x69 | S->C | server info | version u16 @0x28 (1620 seen), proto u16 @0x46 (=2), then name / tagline / host:port strings |
 | 0x6a | S->C | image | JPEG data (server logo?) |
 | 0x6b | S->C | text | ASCII banner / welcome text (~11.7 KB seen) |
@@ -109,10 +111,52 @@ Decoded statically from KDXClient 1600 and verified by byte-exact repacking of a
 | 0x19 | u8 | nick_len | max 63 |
 | 0x1a | u8 | status_len | max 127 |
 | 0x1b | u8 | reserved | |
-| 0x1c | icon_len | icon | 1794 bytes in the capture, high entropy, starts `03 ff` |
+| 0x1c | icon_len | icon | user icon, format below (1794 bytes in the capture) |
 | | extra_len | extra | unknown |
 | | nick_len | nick | |
 | | status_len | status text | |
 
 `state`, `flags`, the three colour triplets and the icon are *named from how the client stores them*; their
 exact semantics still need captures with varied settings (see TODO.md).
+
+
+## Server logo bitmap (0x6a)
+Decoded from `FUN_00437930`; the record length matches the computed size exactly (776 + 152x40 = 6856) and the decoded
+picture is the server's logo, which confirms the RGB palette order. Implemented in `kdx.image` (`Bitmap.parse`, `to_png`).
+
+| Offset | Field |
+|---|---|
+| 0 | version (1) |
+| 1, 2 | width, height (u8 each) |
+| 3 | bits per pixel: 8 or 4 |
+| 4 | unknown (0) |
+| 5 | palette size - 1 |
+| 6 | palette, 3 bytes (R,G,B) per entry |
+| `(n-1 + 10 + 2n) & ~3` | pixel rows, top to bottom; 8 bpp: stride = width rounded up to 4; 4 bpp: stride = (width rounded up to 8)/2 |
+
+## Chat room messages (decoded from `FUN_0042e460` and friends)
+| Type | Dir | Layout |
+|---|---|---|
+| 0xca | C->S | `u32 chat_id, u32 0` - join |
+| 0xcb | S->C | reply to join: `ChatJoinReply` (u64 time, chat_id, flags, member ids, name, topic-line strings) |
+| 0xcd | S->C | `u32 chat_id, u32 user_id, u32 flags` - user joined (flag bit 0 = quiet) |
+| 0xce | S->C | `u32 chat_id, u32 user_id, u8 reason` - user left (9 = quiet) |
+| 0xcf | C->S | `u32 chat_id, u32 0, u32 flags, text` - flag 0x10000 = action/emote |
+| 0xd0 | S->C | `u32 chat_id, u32 sender_id, u32 flags, text` |
+
+Identified from strings but **not yet decoded**: 0xd2 (chat message with a nick and time), 0xd4 (topic: `"Chat Topic:"`),
+0xdd (`"This chat has been DELETED by ..."`), 0xd5, 0xd7, 0xd8, 0xdb, 0xdf (chat list / chat info), 0xde (client's answer
+to a join with flag 0x02), and many others in the dispatcher (0x72, 0x74, 0x8f, 0x97, 0x99, 0x9b, 0xab, 0xad, 0xb5, 0xb7,
+0x191-0x1fe file/news area?, 0x25b-0x266, 0x323, 0x44e-0x453).
+
+## User icon (the `icon` field of a user entry)
+Decoded from `FUN_00402c50` and checked by rendering the captured icon (a clean 32x32 picture). `kdx.image.parse_icon`.
+
+| Offset | Field |
+|---|---|
+| 0 | format 1..4: 1-2 = 4 bits per pixel, 3-4 = 8 bits per pixel (the capture uses 3) |
+| 1 | palette size - 1 |
+| 2 | palette, 3 bytes (R,G,B) per entry |
+| after palette | 32x32 pixels, rows top to bottom, unpadded: 8 bpp = 1024 bytes, 4 bpp = 512 bytes (nibble order assumed) |
+
+1794 = 2 + 768 + 1024. Unknown: how formats 1 and 2 (and 3 and 4) differ, and whether a palette index is transparent.

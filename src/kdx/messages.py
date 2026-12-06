@@ -16,11 +16,15 @@ T_USER_JOINED = 0x67        # S->C  one UserEntry joined
 T_USER_LEFT = 0x68          # S->C  [u32 user id][u8 reason]
 T_SERVER_INFO = 0x69        # S->C  server info (131 bytes) sent right after login
 T_SERVER_0x69 = T_SERVER_INFO
+T_SERVER_LOGO = 0x6A        # S->C  indexed-colour bitmap
+T_SERVER_BANNER = 0x6B      # S->C  welcome text
 T_SERVER_0x6A = 0x6A        # S->C  an image (JPEG) -- server logo?
 T_SERVER_0x6B = 0x6B        # S->C  text banner (ASCII art / welcome text)
 T_CHAT_JOIN = 0xCA          # C->S  [chat_id][0]
 T_CHAT_JOIN_REPLY = 0xCB    # S->C  chat info (contains chat name)
 T_CHAT_SEND = 0xCF          # C->S
+T_CHAT_USER_JOINED = 0xCD   # S->C
+T_CHAT_USER_LEFT = 0xCE     # S->C
 T_CHAT_EVENT = 0xD0         # S->C
 T_PRIVATE_SEND = 0x12C      # C->S
 T_PRIVATE_EVENT = 0x12D     # S->C
@@ -40,6 +44,7 @@ class RawMessage:
 
 
 USER_HEADER = 0x1C   # fixed part of a user entry
+ACTION_FLAG = 0x10000
 
 
 def _text(b: bytes) -> str:
@@ -122,6 +127,11 @@ class UserEntry:
     @classmethod
     def parse(cls, body: bytes) -> "UserEntry":
         return cls.parse_at(body, 0)[0]
+
+    def icon_bitmap(self):
+        """The icon decoded as a :class:`kdx.image.Bitmap` (32x32), or ``None`` if there is no icon."""
+        from .image import parse_icon
+        return parse_icon(self.icon) if self.icon else None
 
     @property
     def nickname(self) -> str:
@@ -248,34 +258,123 @@ class ChatJoin:
 
 @dataclass
 class ChatJoinReply:
+    """S->C 0xcb (reply to 0xca), decoded from ``FUN_0042e460``.  All big-endian::
+
+        0x00 u64 created   time value shown by the client (unit/epoch unverified; here 0x3a3676a310e)
+        0x08 u32 chat_id
+        0x0c u32 ?, 0x10 u32 ?           (zero)
+        0x14 u16 flags     (bit 0x02: client answers with a 0xde record; bit 0x04 is set locally)
+        0x16 u16 n_users   (ids of the users already in the room follow the header)
+        0x18 u32 ?, 0x1c u16 ?           (zero)
+        0x1e u8 len_a (<=127)  0x1f u8 len_b (<=63)   two strings the client files in a lookup table (purpose unknown)
+        0x20 u8 name_len  0x21 u8 len_21  0x22 u8 len_22  0x23 u8 ?
+        0x24 n_users * u32 user ids
+        then: name, str_21, str_22, a, b
+    ``len_21``/``len_22`` form the "<nick> <time>" part of the topic line shown on join.
+    """
     raw: bytes
-    name: str               # trailing text of the body (e.g. 'Tavern'); heuristic
+    name: str
+    chat_id: int = 0
+    created: int = 0
+    flags: int = 0
+    user_ids: tuple = ()
+    str_21: bytes = b""
+    str_22: bytes = b""
+    a: bytes = b""
+    b: bytes = b""
 
     @classmethod
     def parse(cls, body: bytes) -> "ChatJoinReply":
-        i = len(body)
-        while i > 0 and 32 <= body[i - 1] < 127:
-            i -= 1
-        return cls(body, _decode_text(body[i:]))
+        if len(body) < 0x24:
+            raise ValueError("short")
+        created, chat_id = struct.unpack_from(">QI", body, 0)
+        flags, n = struct.unpack_from(">HH", body, 0x14)
+        la, lb, ln, l21, l22 = body[0x1E], body[0x1F], body[0x20], body[0x21], body[0x22]
+        p = 0x24 + 4 * n
+        if len(body) < p + ln + l21 + l22 + la + lb:
+            raise ValueError("short")
+        ids = struct.unpack_from(">%dI" % n, body, 0x24)
+        name = body[p:p + ln]
+        p += ln
+        s21, s22, p = body[p:p + l21], body[p + l21:p + l21 + l22], p + l21 + l22
+        return cls(body, _decode_text(name), chat_id, created, flags, ids, s21, s22, body[p:p + la], body[p + la:p + la + lb])
+
+
+@dataclass
+class ChatUserJoined:
+    """S->C 0xcd: ``[u32 chat_id][u32 user_id][u32 flags]``; flags bit 0 set = no "joined" line is printed."""
+    chat_id: int
+    user_id: int
+    flags: int
+
+    @classmethod
+    def parse(cls, body: bytes) -> "ChatUserJoined":
+        return cls(*struct.unpack(">III", body[:12]))
+
+
+@dataclass
+class ChatUserLeft:
+    """S->C 0xce: ``[u32 chat_id][u32 user_id][u8 reason]``; reason 9 = quiet (no "left" line)."""
+    chat_id: int
+    user_id: int
+    reason: int
+
+    @classmethod
+    def parse(cls, body: bytes) -> "ChatUserLeft":
+        if len(body) < 9:
+            raise ValueError("short")
+        return cls(*struct.unpack(">IIB", body[:9]))
+
+
+@dataclass
+class ServerBanner:
+    """S->C 0x6b: 4 zero bytes then text (the server's welcome / message-of-the-day; may be ASCII art)."""
+    text: str
+
+    @classmethod
+    def parse(cls, body: bytes) -> "ServerBanner":
+        if len(body) < 5:
+            raise ValueError("short")
+        return cls(_decode_text(body[4:]))
+
+
+@dataclass
+class ServerLogo:
+    """S->C 0x6a: the server logo as an indexed-colour bitmap, see :mod:`kdx.image`."""
+    bitmap: "object"
+
+    @classmethod
+    def parse(cls, body: bytes) -> "ServerLogo":
+        from .image import Bitmap
+        return cls(Bitmap.parse(body))
 
 
 @dataclass
 class ChatSend:
+    """C->S 0xcf: ``[u32 chat_id][u32 0][u32 flags][text]``; ``action=True`` sets flag 0x10000 (emote)."""
     chat_id: int
     text: str
     unknown1: int = 0
     unknown2: int = 0
+    action: bool = False
 
     def pack(self) -> bytes:
-        return struct.pack(">III", self.chat_id, self.unknown1, self.unknown2) + self.text.encode("utf-8")
+        flags = self.unknown2 | (ACTION_FLAG if self.action else 0)
+        return struct.pack(">III", self.chat_id, self.unknown1, flags) + self.text.encode("utf-8")
 
 
 @dataclass
 class ChatEvent:
+    """S->C 0xd0: ``[u32 chat_id][u32 sender_id][u32 flags][text]``.  Flag 0x10000 = action/emote
+    (the client prints ``*** nick text`` instead of ``<nick> text``)."""
     chat_id: int
     sender_id: int
     text: str
     unknown: int = 0
+
+    @property
+    def action(self) -> bool:
+        return bool(self.unknown & ACTION_FLAG)
 
     @classmethod
     def parse(cls, body: bytes) -> "ChatEvent":
@@ -316,6 +415,14 @@ def parse_event(type_: int, body: bytes, *, is_reply: bool = False, seq: int = 0
             return UserLeft.parse(body)
         if type_ == T_SERVER_INFO:
             return ServerInfo.parse(body)
+        if type_ == T_SERVER_LOGO:
+            return ServerLogo.parse(body)
+        if type_ == T_SERVER_BANNER:
+            return ServerBanner.parse(body)
+        if type_ == T_CHAT_USER_JOINED:
+            return ChatUserJoined.parse(body)
+        if type_ == T_CHAT_USER_LEFT:
+            return ChatUserLeft.parse(body)
         if type_ == T_CHAT_JOIN_REPLY:
             return ChatJoinReply.parse(body)
         if type_ == T_CHAT_EVENT:

@@ -42,5 +42,5 @@ Optional extra tests need files you must supply yourself (they are never part of
 
 ```bash
 KDX_CLIENT_EXE=/path/to/KDXClient.exe pytest            # replays the real handshake using the blob from your client
-KDX_CAPTURE3=/path/to/capture.pcap pytest               # checks the login decoder against a real capture (needs tshark)
+KDX_CAPTURE3=/path/to/capture.pcap KDX_PASSWORD=... pytest   # checks the login decoder against a real capture (needs tshark)
 ```
