@@ -146,6 +146,14 @@ picture is the server's logo, which confirms the RGB palette order. Implemented 
 
 | 0xcc | C->S | `u32 chat_id` - leave a chat |
 | 0xd6 | C->S | empty - list chats |
+| 0x01 | S->C | error | `u32 code, u32 request_type, 16 bytes ?`; seen: 0x1000a malformed request, 0x30068 folder not found |
+| 0x190 | C->S | list folder | path (below); empty body = root |
+| 0x191 | S->C | folder listing | `u32 count` + file entries (below). **Verified live** |
+| 0x25d | C->S | list newsgroups | empty |
+| 0x25e | S->C | newsgroup list | `u32 count` + group entries. **Verified live** |
+| 0x25f | C->S | list posts | `u32 group_id` |
+| 0x260 | S->C | posts of a group | `u32 group_id, u32 flags, u32 ?, u32 count` + posts. **Verified live** |
+| 0x262 | S->C | a post was added | one post entry (layout from the code) |
 | 0xd7 | S->C | reply to 0xd6: `u32 count` + chat entries (below). **Verified live** |
 | 0xdd | S->C | `u32 chat_id, u32 user_id` - chat deleted by that user |
 | 0xd4 | S->C | invitation to a chat (`ChatInvite`; layout from the code, not seen live) |
@@ -175,3 +183,56 @@ Decoded from `FUN_00402c50` and checked by rendering the captured icon (a clean 
 | after palette | 32x32 pixels, rows top to bottom, unpadded: 8 bpp = 1024 bytes, 4 bpp = 512 bytes (nibble order assumed) |
 
 1794 = 2 + 768 + 1024. Unknown: how formats 1 and 2 (and 3 and 4) differ, and whether a palette index is transparent.
+
+## Times
+64-bit big-endian, **milliseconds since 1900-01-01 UTC** (inferred: a news post from 2008 decodes to Feb 2008 and recent
+activity to 2025-2026, while 1904 or 1970 give impossible dates). `kdx.messages.to_datetime`.
+
+## File area (0x190 / 0x191)
+Request path: `[u16 count]` then per component `[u16 0][u8 len][name]`; an empty body lists the root. Entries are
+addressed by *name path*, there are no ids. Reply entry (`FileEntry`, padded to 4):
+
+| Offset | Field |
+|---|---|
+| 0x00 | u64 size (4096 for folders) |
+| 0x08 | u64 modified (shown by the client) |
+| 0x10 | u64 second time (probably created) |
+| 0x18 | u64 zero |
+| 0x20 | u32 flags: low byte 0x02 folder, 0x01 file, 0x40 alias; 0x01000000 on upload folders |
+| 0x2e | u16 item count (0xffff unknown) |
+| 0x30 | u16 icon id (0x35 upload folder, 0x2c drop box) |
+| 0x34 | u8 kind: 3 folder, 4 drop box, 16 text, 61 zip seen |
+| 0x35, 0x36, 0x37 | u8 lengths: name, type text, comment (the last two were empty) |
+| 0x38 | name, type text, comment |
+
+Folder names carry markers such as `[UL]` (upload) and `[DB,user]` (drop box) as part of the name. Downloading and
+uploading use a separate transfer connection and are not decoded yet.
+
+## News (0x25d..0x262)
+Newsgroup entry (`NewsGroup`): `u64 time, u32 group_id, u32 0, u16 flags, u16 0, u16 0, u8 name_len, u8 desc_len,
+name, description` (flags 6, 3, 1, 2 seen as a guest). Post (`NewsPost`): `u64 time, u32 group_id, u32 post_id, u32 0, u32 0,
+u16 text_len, u16 0, u8 author_len, u8 len2 (empty), u8 subject_len, u8 0, author, str2, subject, text`, padded to 4.
+Replies are ordinary posts titled `re: ...`; no parent id was seen.
+
+Account management (0x1f6-0x227: passwords, classes, guest) is a separate group and is **not** decoded or exercised.
+
+## Message names (from the server binary)
+The 1620 Linux server contains a table of 164 message names. Numbering is sequential inside blocks that start at
+0x64, 0xc8, 0x12c, 0x190, 0x1f6, 0x258, 0x320, 0x384, 0x3e8 and 0x44c; 34 types already decoded from the client and live
+traffic all match (see `kdx.names.MESSAGE_NAMES`, `kdx.names.name_of`). Highlights:
+
+| Block | Contents |
+|---|---|
+| 0x64.. | Set Identity (our user entry), User List/Changed/Joined/Departed, Server Info/Icon/Greeting, Ping 0x6c / Pong 0x6d, Set Mini User Icon 0x6e (client status changes), Mini User Icon Changed 0x6f, Get/Extra Server Info, Disconnect User, Broadcast, server settings, ... |
+| 0xc8.. | Create Private Chat 0xc8, Delete Chat 0xc9, Join 0xca, Window Info 0xcb, Leave 0xcc, user joined/departed 0xcd/0xce, chat text 0xcf/0xd0, Set Topic 0xd1, Topic Changed 0xd2, Invite 0xd3, Invitation 0xd4, Get/Chat List 0xd6/0xd7, Create Chat 0xd9, Get/Chat Info 0xda/0xdb, Set Chat 0xdc, Chat Deleted 0xdd, DCC addresses 0xde/0xdf |
+| 0x12c.. | Send Private Message, Incoming Private Message |
+| 0x190.. | File area: list, create folder/alias, delete, trash, rename, move, copy, info, download (3 phases), upload (4 phases), speed limit, volume info, catalog, search |
+| 0x1f6.. | Account classes and accounts (get/set/create/delete/list), change own password |
+| 0x258.. | Newsgroups: create/delete/get/info/set/list (0x258-0x25e), messages list 0x25f/0x260, one message 0x261/0x262, post 0x263, delete 0x264, pushed posted/deleted 0x265/0x266 |
+| 0x320.. | Process monitor (admin) |
+| 0x384.. | Remote view display (admin) |
+| 0x3e8.. | Voice chat: start, format, data |
+| 0x44c.. | Folder access rules |
+
+Because the server has to *produce* every message the client consumes and vice versa, its code is the best reference for
+the layouts still marked unverified (e.g. 0xd2, 0xd4, 0xd1, 0xd3, news post, transfers).

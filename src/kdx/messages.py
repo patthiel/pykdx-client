@@ -23,10 +23,18 @@ T_SERVER_0x6B = 0x6B        # S->C  text banner (ASCII art / welcome text)
 T_CHAT_JOIN = 0xCA          # C->S  [chat_id][0]
 T_CHAT_JOIN_REPLY = 0xCB    # S->C  chat info (contains chat name)
 T_CHAT_SEND = 0xCF          # C->S
+T_ERROR = 0x01             # S->C  request failed
+T_FILE_LIST_REQUEST = 0x190 # C->S  path (empty = root)
+T_FILE_LIST = 0x191         # S->C
+T_NEWS_LIST_REQUEST = 0x25D # C->S  empty
+T_NEWS_LIST = 0x25E         # S->C
+T_NEWS_POSTS_REQUEST = 0x25F  # C->S [u32 group_id]
+T_NEWS_POSTS = 0x260        # S->C
+T_NEWS_POST_EVENT = 0x262   # S->C  one NewsPost pushed
 T_CHAT_LEAVE = 0xCC         # C->S  [u32 chat_id]
 T_CHAT_LIST_REQUEST = 0xD6  # C->S  empty body
 T_CHAT_LIST = 0xD7          # S->C  reply to 0xd6
-T_CHAT_NOTICE = 0xD2        # S->C
+T_CHAT_TOPIC_CHANGED = 0xD2  # S->C
 T_CHAT_INVITE = 0xD4        # S->C
 T_CHAT_DELETED = 0xDD       # S->C
 T_CHAT_USER_JOINED = 0xCD   # S->C
@@ -460,10 +468,10 @@ class ChatInvite:
 
 
 @dataclass
-class ChatNotice:
-    """S->C 0xd2, decoded from ``FUN_0042f2c0``: a notice about a chat from a user (probably a topic change).
+class ChatTopicChanged:
+    """S->C 0xd2 "Chat Topic Changed" (named by the server's message table), decoded from ``FUN_0042f2c0``.
     ``[u64 time][u32 chat_id][u32 user_id][..to 0x18][u8 len_a @0x18][u8 len_b @0x19][..][a, b @0x1c]``.
-    The exact meaning of the two texts is UNVERIFIED."""
+    The two texts are probably the new topic and a related string (UNVERIFIED)."""
     time: int
     chat_id: int
     user_id: int
@@ -471,7 +479,7 @@ class ChatNotice:
     b: bytes
 
     @classmethod
-    def parse(cls, body: bytes) -> "ChatNotice":
+    def parse(cls, body: bytes) -> "ChatTopicChanged":
         if len(body) < 0x1C:
             raise ValueError("short")
         t, cid, uid = struct.unpack_from(">QII", body, 0)
@@ -481,6 +489,10 @@ class ChatNotice:
         return cls(t, cid, uid, body[0x1C:0x1C + la], body[0x1C + la:0x1C + la + lb])
 
 
+ChatNotice = ChatTopicChanged   # old name
+T_CHAT_NOTICE = T_CHAT_TOPIC_CHANGED
+
+
 @dataclass
 class ChatLeave:
     """C->S 0xcc: ``[u32 chat_id]`` - leave (close) a chat."""
@@ -488,6 +500,238 @@ class ChatLeave:
 
     def pack(self) -> bytes:
         return struct.pack(">I", self.chat_id)
+
+
+_EPOCH_1900 = None
+
+
+def to_datetime(ms: int):
+    """Convert a KDX 64-bit time value (milliseconds since 1900-01-01 UTC) to a ``datetime``.
+
+    The epoch was inferred, not read from the code: it puts a 2008 news post in 2008 and recent activity in
+    2025-2026, while 1904 and 1970 give impossible dates.  0 means "no time".
+    """
+    import datetime
+    return datetime.datetime(1900, 1, 1) + datetime.timedelta(milliseconds=ms)
+
+
+@dataclass
+class ErrorReply:
+    """S->C type 1: a request failed.  ``[u32 code][u32 request_type][..]``.
+
+    Seen: code 0x1000a for a malformed request (the client uses the same number as its "bad data" exception).
+    The meaning of the remaining 16 bytes is unknown."""
+    code: int
+    request_type: int
+    rest: bytes = b""
+
+    @classmethod
+    def parse(cls, body: bytes) -> "ErrorReply":
+        if len(body) < 8:
+            raise ValueError("short")
+        return cls(*struct.unpack(">II", body[:8]), body[8:])
+
+
+FILE_FOLDER = 0x02    # FileEntry.flags (low byte)
+FILE_ALIAS = 0x40
+
+
+def pack_path(components) -> bytes:
+    """Encode a folder path for a file request (0x190): ``[u16 count]`` then, per component,
+    ``[u16 0][u8 len][name]``.  An empty path is an empty body (the root folder)."""
+    comps = [c.encode("utf-8") if isinstance(c, str) else bytes(c) for c in components]
+    if not comps:
+        return b""
+    if any(len(c) > 255 or not c for c in comps):
+        raise ValueError("bad path component")
+    return struct.pack(">H", len(comps)) + b"".join(struct.pack(">HB", 0, len(c)) + c for c in comps)
+
+
+@dataclass
+class FileEntry:
+    """One entry of a folder listing (0x191), decoded from ``FUN_00420fc0`` and checked live.  Big-endian::
+
+        0x00 u64 size            (4096 for folders here)
+        0x08 u64 modified        (KDX time, see :func:`to_datetime`)
+        0x10 u64 time2           (probably created)
+        0x18 u64 ?               (zero)
+        0x20 u32 flags           (low byte: 0x02 folder, 0x01 plain file, 0x40 alias; 0x01000000 seen on upload folders)
+        0x24 u32 ?, 0x28 u32 ?   (zero)
+        0x2c u16 ?               0x2e u16 item_count (0xffff = unknown)   0x30 u16 icon_id   0x32 u16 ?
+        0x34 u8 kind             (type code: 3 folder, 4 drop box, 16 text, 61 zip seen; the client maps it to a type name)
+        0x35 u8 name_len  0x36 u8 type_len  0x37 u8 comment_len
+        0x38 name, type_text, comment ;  entry padded to 4 bytes
+    Names of the two trailing strings are guesses (always empty in the capture).
+    """
+    name: bytes
+    size: int
+    modified: int
+    time2: int
+    flags: int
+    item_count: int
+    icon_id: int
+    kind: int
+    type_text: bytes = b""
+    comment: bytes = b""
+
+    @property
+    def is_folder(self) -> bool:
+        return bool(self.flags & FILE_FOLDER)
+
+    @property
+    def is_alias(self) -> bool:
+        return bool(self.flags & FILE_ALIAS)
+
+    def pack(self) -> bytes:
+        raw = struct.pack(">QQQQIIIHHHHBBBB", self.size, self.modified, self.time2, 0, self.flags, 0, 0, 0,
+                          self.item_count, self.icon_id, 0, self.kind, len(self.name), len(self.type_text),
+                          len(self.comment)) + self.name + self.type_text + self.comment
+        return raw + bytes(-len(raw) % 4)
+
+
+@dataclass
+class FileList:
+    """S->C 0x191 (reply to 0x190): ``[u32 count][FileEntry]*``."""
+    entries: list
+
+    @classmethod
+    def parse(cls, body: bytes) -> "FileList":
+        if len(body) < 4:
+            raise ValueError("short")
+        n = struct.unpack_from(">I", body)[0]
+        if n > 0xFFFF:
+            raise ValueError("implausible entry count")
+        p, out = 4, []
+        for _ in range(n):
+            if len(body) - p < 0x38:
+                raise ValueError("truncated file list")
+            nl, tl, cl = body[p + 0x35], body[p + 0x36], body[p + 0x37]
+            size = (nl + tl + cl + 0x3B) & ~3
+            if len(body) - p < size:
+                raise ValueError("truncated file list")
+            sz, mod, t2 = struct.unpack_from(">QQQ", body, p)
+            flags = struct.unpack_from(">I", body, p + 0x20)[0]
+            count, icon = struct.unpack_from(">HH", body, p + 0x2E)
+            q = p + 0x38
+            out.append(FileEntry(body[q:q + nl], sz, mod, t2, flags, count, icon, body[p + 0x34],
+                                 body[q + nl:q + nl + tl], body[q + nl + tl:q + nl + tl + cl]))
+            p += size
+        return cls(out)
+
+    def pack(self) -> bytes:
+        return struct.pack(">I", len(self.entries)) + b"".join(e.pack() for e in self.entries)
+
+
+@dataclass
+class NewsGroup:
+    """One newsgroup in a 0x25e list, decoded from ``FUN_00435090`` and checked live::
+
+        0x00 u64 time (last activity?)  0x08 u32 group_id  0x0c u32 ?  0x10 u16 flags (6,3,1,2 seen as a guest;
+        bits are access-related: read / post, exact meaning unverified)  0x12 u16 ?  0x14 u16 ?
+        0x16 u8 name_len (<=63)  0x17 u8 desc_len (<=127)  0x18 name, description; padded to 4 bytes
+    """
+    group_id: int
+    time: int
+    flags: int
+    name: bytes
+    description: bytes
+
+    def pack(self) -> bytes:
+        raw = struct.pack(">QIIHHHBB", self.time, self.group_id, 0, self.flags, 0, 0, len(self.name),
+                          len(self.description)) + self.name + self.description
+        return raw + bytes(-len(raw) % 4)
+
+
+@dataclass
+class NewsGroupList:
+    """S->C 0x25e (reply to an empty 0x25d): ``[u32 count][NewsGroup]*``."""
+    groups: list
+
+    @classmethod
+    def parse(cls, body: bytes) -> "NewsGroupList":
+        if len(body) < 4:
+            raise ValueError("short")
+        n = min(struct.unpack_from(">I", body)[0], 0x400)
+        p, out = 4, []
+        for _ in range(n):
+            if len(body) - p < 0x18:
+                raise ValueError("truncated newsgroup list")
+            nl, dl = body[p + 0x16], body[p + 0x17]
+            size = (nl + dl + 0x1B) & ~3
+            if len(body) - p < size:
+                raise ValueError("truncated newsgroup list")
+            t, gid = struct.unpack_from(">QI", body, p)
+            flags = struct.unpack_from(">H", body, p + 0x10)[0]
+            out.append(NewsGroup(gid, t, flags, body[p + 0x18:p + 0x18 + nl], body[p + 0x18 + nl:p + 0x18 + nl + dl]))
+            p += size
+        return cls(out)
+
+    def pack(self) -> bytes:
+        return struct.pack(">I", len(self.groups)) + b"".join(g.pack() for g in self.groups)
+
+
+@dataclass
+class NewsPost:
+    """One news post (inside 0x260, or alone in a 0x262 push), decoded from ``FUN_00435370`` and checked live::
+
+        0x00 u64 time  0x08 u32 group_id  0x0c u32 post_id  0x10 u32 ?  0x14 u32 ?   (the last two were 0)
+        0x18 u16 text_len  0x1a u16 ?  0x1c u8 author_len  0x1d u8 len2  0x1e u8 subject_len  0x1f u8 ?
+        0x20 author, str2, subject, text (text_len bytes); padded to 4 bytes
+    ``str2`` was always empty.
+    """
+    group_id: int
+    post_id: int
+    time: int
+    author: bytes
+    subject: bytes
+    text: bytes
+    str2: bytes = b""
+
+    @classmethod
+    def parse_at(cls, body: bytes, p: int = 0):
+        if len(body) - p < 0x20:
+            raise ValueError("truncated post")
+        t, gid, pid = struct.unpack_from(">QII", body, p)
+        tl = struct.unpack_from(">H", body, p + 0x18)[0]
+        l1, l2, l3 = body[p + 0x1C], body[p + 0x1D], body[p + 0x1E]
+        size = (l1 + l2 + l3 + tl + 0x23) & ~3
+        if len(body) - p < l1 + l2 + l3 + tl + 0x20:
+            raise ValueError("truncated post")
+        q = p + 0x20
+        return cls(gid, pid, t, body[q:q + l1], body[q + l1 + l2:q + l1 + l2 + l3],
+                   body[q + l1 + l2 + l3:q + l1 + l2 + l3 + tl], body[q + l1:q + l1 + l2]), size
+
+    @classmethod
+    def parse(cls, body: bytes) -> "NewsPost":
+        return cls.parse_at(body, 0)[0]
+
+    def pack(self) -> bytes:
+        raw = struct.pack(">QIIIIHHBBBB", self.time, self.group_id, self.post_id, 0, 0, len(self.text), 0,
+                          len(self.author), len(self.str2), len(self.subject), 0) + self.author + self.str2 + self.subject + self.text
+        return raw + bytes(-len(raw) % 4)
+
+
+@dataclass
+class NewsPostList:
+    """S->C 0x260 (reply to ``[u32 group_id]`` 0x25f): ``[u32 group_id][u32 flags][u32 ?][u32 count][NewsPost]*``.
+    ``flags`` was 5 for both groups tried (the client tests bits 1, 2 and 4: access/permission bits)."""
+    group_id: int
+    flags: int
+    posts: list
+
+    @classmethod
+    def parse(cls, body: bytes) -> "NewsPostList":
+        if len(body) < 16:
+            raise ValueError("short")
+        gid, flags, _, count = struct.unpack_from(">IIII", body)
+        if count > 0xFFFF:
+            raise ValueError("implausible post count")
+        p, out = 16, []
+        for _ in range(count):
+            post, size = NewsPost.parse_at(body, p)
+            out.append(post)
+            p += size
+        return cls(gid, flags, out)
 
 
 @dataclass
@@ -560,6 +804,16 @@ def parse_event(type_: int, body: bytes, *, is_reply: bool = False, seq: int = 0
             return ServerLogo.parse(body)
         if type_ == T_SERVER_BANNER:
             return ServerBanner.parse(body)
+        if type_ == T_ERROR:
+            return ErrorReply.parse(body)
+        if type_ == T_FILE_LIST:
+            return FileList.parse(body)
+        if type_ == T_NEWS_LIST:
+            return NewsGroupList.parse(body)
+        if type_ == T_NEWS_POSTS:
+            return NewsPostList.parse(body)
+        if type_ == T_NEWS_POST_EVENT:
+            return NewsPost.parse(body)
         if type_ == T_CHAT_LIST:
             return ChatList.parse(body)
         if type_ == T_CHAT_DELETED:
@@ -567,7 +821,7 @@ def parse_event(type_: int, body: bytes, *, is_reply: bool = False, seq: int = 0
         if type_ == T_CHAT_INVITE:
             return ChatInvite.parse(body)
         if type_ == T_CHAT_NOTICE:
-            return ChatNotice.parse(body)
+            return ChatTopicChanged.parse(body)
         if type_ == T_CHAT_USER_JOINED:
             return ChatUserJoined.parse(body)
         if type_ == T_CHAT_USER_LEFT:

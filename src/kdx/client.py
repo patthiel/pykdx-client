@@ -6,9 +6,8 @@ Typical use::
 
     async def main():
         blob = kdx.blob.extract_from_file("KDXClient.exe")      # once; see kdx.blob
-        profile = open("profile.bin", "rb").read()              # see TODO: login body
         async with kdx.KDXClient("example.org", account="me", password="secret",
-                                 blob=blob, profile=profile) as c:
+                                 blob=blob, nick="me") as c:
             await c.login()
             await c.join_chat(1)
             await c.send_chat(1, "hello from python")
@@ -24,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import struct
 from typing import AsyncIterator, Callable
 
 from . import messages as m
@@ -36,6 +36,14 @@ DEFAULT_PORT = 10700
 
 class KDXError(Exception):
     pass
+
+
+class RequestError(KDXError):
+    """The server answered a request with an error record (type 1)."""
+
+    def __init__(self, error: "m.ErrorReply"):
+        super().__init__(f"request {error.request_type:#x} failed (code {error.code:#x})")
+        self.error = error
 
 
 class KDXClient:
@@ -124,7 +132,10 @@ class KDXClient:
         self._pending[seq] = fut
         self._writer.write(wire)
         await self._writer.drain()
-        return await asyncio.wait_for(fut, self._timeout)
+        reply = await asyncio.wait_for(fut, self._timeout)
+        if isinstance(reply, m.ErrorReply):
+            raise RequestError(reply)
+        return reply
 
     async def next_event(self, timeout: float | None = None):
         if self._backlog:
@@ -175,6 +186,16 @@ class KDXClient:
 
     async def join_chat(self, chat_id: int = 1) -> m.ChatJoinReply:
         return await self.request(m.T_CHAT_JOIN, m.ChatJoin(chat_id).pack())
+
+    async def list_files(self, path=()) -> m.FileList:
+        """List a folder of the server's file area; *path* is a sequence of folder names (empty = root)."""
+        return await self.request(m.T_FILE_LIST_REQUEST, m.pack_path(path))
+
+    async def list_newsgroups(self) -> m.NewsGroupList:
+        return await self.request(m.T_NEWS_LIST_REQUEST, b"")
+
+    async def list_posts(self, group_id: int) -> m.NewsPostList:
+        return await self.request(m.T_NEWS_POSTS_REQUEST, struct.pack(">I", group_id))
 
     async def list_chats(self) -> m.ChatList:
         """Ask the server for its chat rooms (0xd6 -> 0xd7)."""

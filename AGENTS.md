@@ -26,6 +26,10 @@ KDX_CLIENT_EXE=... KDX_CAPTURE3=... KDX_PASSWORD=... pytest              # extra
 ```
 Tests must pass on Python 3.9+. Keep runtime dependencies at zero (stdlib only).
 
+## Reference binaries (kept outside the repo)
+The Windows 1600 client, the Linux BETA5 client and the 1620 Linux **server** (`KDXServer.lexe`) are all useful to decompile.
+The server is the best source for message layouts and names (`kdx.names`). Never commit any of them.
+
 ## Hard rules
 - **Never commit Haxial files**: client binaries (`.exe`, `.lexe`), the extracted story blob (`story.bin`), or packet
   captures (`.pcap`) - they are copyrighted or may contain credentials. `.gitignore` covers them; do not work around it.

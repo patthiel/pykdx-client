@@ -31,8 +31,12 @@ the 0x64 body is a *user entry* (28-byte header + icon + nick + status text), an
 - [ ] **[VERIFY]** Chat event field 3 (`unknown`) and the two zero fields in `ChatSend` - capture with two users, whispers, actions, emotes.
 - [ ] **[VERIFY]** Private messages: is `user_id` in 0x12d the sender or the recipient? Needs two accounts online.
 - [ ] **[VERIFY]** Text encoding (latin-1 vs UTF-8 vs code page) and maximum message length; control characters.
-- [ ] File area: listing, folders ("Wallpaper", "UPLOADS" were visible), permissions, upload/download (separate port, optional unencrypted data - see docs).
-- [ ] News, trackers, voice chat (UDP?), DCC (client-to-client `kdxclient:`/`kdxdcc:` URLs), server admin/account management.
+- [x] File area listing and sub-folders (`list_files`, live-verified); error replies (`RequestError`).
+- [ ] File area: upload/download (separate transfer port, optional unencrypted data), file info/comments (0x19a "Folder Info", 0x1a6), creating/renaming/deleting, aliases, permissions.
+- [x] News: list groups, list posts (live-verified), pushed posts (0x262, from code).
+- [ ] News: posting, deleting, replying (0x259/0x25a/0x261/0x263/0x264), group flags meaning, read/unread tracking.
+- [ ] Trackers, voice chat (UDP?), DCC (client-to-client `kdxclient:`/`kdxdcc:` URLs), server admin/account management (0x1f6-0x227).
+- [ ] Meaning of error codes (0x1000a malformed, 0x30068 not found) and the 16 trailing bytes of 0x01 errors.
 - [ ] Keepalive: the client sends small records periodically (the official client logs "failed to respond to KDX ping"). Identify the ping type and required interval; implement in `KDXClient`.
 - [ ] Disconnect semantics (clean logout record? or just FIN?), and server-initiated kick/ban messages.
 - [ ] Long messages / large records: records > 16 KB, TCP segmentation (handled), `0x40000` limit.
@@ -45,6 +49,10 @@ The library passes 17 offline tests (byte-exact replay of a real handshake and r
 - [ ] Keepalive task (see Step 2).
 - [ ] Example UIs: CLI chat client in `examples/`, then a Textual TUI.
 - [ ] Packaging: publish to PyPI as `pykdx-client` (import name stays `kdx`), CI on 3.9-3.13.
+
+## Next: use the server binary
+- [ ] Decompile `KDXServer.lexe` handlers (Ghidra project in the author's scratch area, not in the repo) to confirm layouts marked UNVERIFIED: 0xd1/0xd2/0xd3/0xd4, news post/delete (0x263/0x264), 0x1f6 account group, file transfers (0x19c-0x19f), error codes.
+- [ ] Confirm the first block's numbering above 0x70 and the tracker block base (0x2bc?).
 
 ## Cross-cutting
 - [ ] **[VERIFY]** Linux BETA5 vs Windows 1600 differences. BETA5 uses a plain header (hook is a no-op); other differences unknown. Which versions does the server accept (hello `version` byte = 1 in both)?
