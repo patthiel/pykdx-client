@@ -1,9 +1,10 @@
 """Names of the KDX record types, taken from the message-name table in the 1620 Linux server.
 
-Numbering is sequential inside blocks that start at round numbers (0x64, 0xc8, 0x12c, 0x190, 0x1f6, 0x258,
-0x320, 0x384, 0x3e8, 0x44c).  The block bases were checked against 34 types already decoded from the
-Windows client and live traffic (all matched), but only types up to 0x70 are confirmed in the first block;
-the tracker names (0x2bc..) are left out because their base is not confirmed.
+The table lists names in blocks that are numbered sequentially from round numbers (0xc8, 0x12c, 0x190, 0x1f6,
+0x258, 0x320, 0x384, 0x3e8, 0x44c), each checked against types decoded from the Windows client, live traffic and
+the server's own dispatcher.  The first block (0x64-0xb6) is NOT contiguous: only names anchored to a type seen in
+the server's dispatcher are listed, the rest (Server History, Login, Abort/Finished transfer, ...) are omitted.
+Tracker names (0x2bc..) are omitted: their base is unconfirmed.
 """
 
 MESSAGE_NAMES = {
@@ -19,39 +20,25 @@ MESSAGE_NAMES = {
     0x06d: 'Pong',
     0x06e: 'Set Mini User Icon',
     0x06f: 'Mini User Icon Changed',
-    0x070: 'Get Extra Server Info',
-    0x071: 'Extra Server Info',
-    0x072: 'Get My Address',
-    0x073: 'Your Address',
-    0x074: 'SKPK',
-    0x075: 'Open Connection Monitor',
-    0x076: 'Close Connection Monitor',
-    0x077: 'Get Connection Monitor Info',
-    0x078: 'Connection Monitor Info',
-    0x079: 'Disconnect User',
-    0x07a: 'Disconnect Message',
-    0x07b: 'Get User Info',
-    0x07c: 'User Info',
-    0x07d: 'Send Broadcast Message',
-    0x07e: 'Rcv Broadcast Message',
-    0x07f: 'Get Server Settings',
-    0x080: 'Server Settings Info',
-    0x081: 'Set Server Settings',
-    0x082: 'Set Server Settings Done',
-    0x083: 'Shutdown Server',
-    0x084: 'Upgrade Server Software',
-    0x085: 'Server History Join',
-    0x086: 'Server History Join (R)',
-    0x087: 'Server History Leave',
-    0x088: 'Server History Added',
-    0x089: 'Login',
-    0x08a: 'Disconnected',
-    0x08b: 'Abort File Download',
-    0x08c: 'Abort File Upload',
-    0x08d: 'Finished File Download',
-    0x08e: 'Finished File Upload',
-    0x08f: 'Server Started',
-    0x090: 'Login Failed',
+    0x071: 'Get Extra Server Info',
+    0x072: 'Extra Server Info',
+    0x073: 'Get My Address',
+    0x074: 'Your Address',
+    0x075: 'SKPK',
+    0x096: 'Disconnect User',
+    0x097: 'Disconnect Message',
+    0x098: 'Get User Info',
+    0x099: 'User Info',
+    0x09a: 'Send Broadcast Message',
+    0x09b: 'Rcv Broadcast Message',
+    0x0aa: 'Get Server Settings',
+    0x0ab: 'Server Settings Info',
+    0x0ac: 'Set Server Settings',
+    0x0ad: 'Set Server Settings Done',
+    0x0ae: 'Shutdown Server',
+    0x0af: 'Upgrade Server Software',
+    0x0b4: 'Open Connection Monitor',
+    0x0b6: 'Close Connection Monitor',
     0x0c8: 'Create Private Chat',
     0x0c9: 'Delete Chat',
     0x0ca: 'Join Chat',
@@ -161,9 +148,6 @@ MESSAGE_NAMES = {
     0x451: 'Set Folder Access',
     0x452: 'Get Folder Access List',
     0x453: 'Folder Access List',
-    0x454: 'lnk',
-    0x455: 'prt',
-    0x456: '.',
 }
 
 

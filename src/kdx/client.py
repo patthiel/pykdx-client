@@ -28,7 +28,7 @@ from typing import AsyncIterator, Callable
 
 from . import messages as m
 from .crypto import password_key_words
-from .handshake import AUTH_LEN, ROLE_CLIENT, Handshake, Hello
+from .handshake import BlobOffsetError, AUTH_LEN, ROLE_CLIENT, Handshake, Hello
 from .records import RecordReader, RecordWriter
 
 DEFAULT_PORT = 10700
@@ -47,10 +47,11 @@ class RequestError(KDXError):
 
 
 class KDXClient:
-    def __init__(self, host: str, port: int = DEFAULT_PORT, *, account: str, password: str,
-                 blob: bytes, profile: "m.UserEntry | bytes | None" = None, nick: str | None = None, timeout: float = 15.0):
+    def __init__(self, host: str, port: int = DEFAULT_PORT, *, account: "str | bytes", password: str,
+                 blob: bytes, profile: "m.UserEntry | bytes | None" = None, nick: str | None = None, timeout: float = 15.0,
+                 key_words: tuple | None = None):
         self.host, self.port, self.account = host, port, account
-        self._key_words = password_key_words(password)
+        self._key_words = key_words if key_words is not None else password_key_words(password)
         self._blob = blob
         self._profile = profile
         self._nick = nick
@@ -65,6 +66,7 @@ class KDXClient:
         self._task: asyncio.Task | None = None
         self.user_id: int | None = None
         self.login_reply: m.LoginReply | None = None
+        self.server_info: m.ServerInfo | None = None
 
     # -- lifecycle ------------------------------------------------------
     async def __aenter__(self) -> "KDXClient":
@@ -74,7 +76,27 @@ class KDXClient:
     async def __aexit__(self, *exc) -> None:
         await self.close()
 
-    async def connect(self) -> None:
+    async def connect(self, attempts: int = 4) -> None:
+        """Connect and handshake.  A :class:`BlobOffsetError` (an intermittent server quirk) is retried on a fresh
+        connection after a short pause; every other failure is raised immediately."""
+        for attempt in range(attempts):
+            try:
+                await self._connect_once()
+                return
+            except BlobOffsetError:
+                await self._abort()
+                if attempt == attempts - 1:
+                    raise
+                await asyncio.sleep(1.0 + attempt)
+
+    async def _abort(self) -> None:
+        if self._writer:
+            self._writer.close()
+            with contextlib.suppress(Exception):
+                await self._writer.wait_closed()
+        self._reader = self._writer = None
+
+    async def _connect_once(self) -> None:
         self._reader, self._writer = await asyncio.wait_for(
             asyncio.open_connection(self.host, self.port), self._timeout)
         hs = Handshake(ROLE_CLIENT, self.account, self._key_words, self._blob)
@@ -109,6 +131,8 @@ class KDXClient:
                     break
                 for rec in self._rec_reader.feed(data):
                     ev = m.parse_event(rec.type, rec.body, is_reply=rec.header.is_reply, seq=rec.seq)
+                    if isinstance(ev, m.ServerInfo):
+                        self.server_info = ev
                     fut = self._pending.pop(rec.seq, None) if rec.header.is_reply else None
                     if fut and not fut.done():
                         fut.set_result(ev)
@@ -187,6 +211,36 @@ class KDXClient:
     async def join_chat(self, chat_id: int = 1) -> m.ChatJoinReply:
         return await self.request(m.T_CHAT_JOIN, m.ChatJoin(chat_id).pack())
 
+    async def ping(self) -> float:
+        """Send a ping (0x6c) and return the round-trip time in seconds.  The official client logs a warning when
+        a ping goes unanswered.  UNTESTED live."""
+        loop = asyncio.get_running_loop()
+        t0 = loop.time()
+        await self.request(m.T_PING, b"")
+        return loop.time() - t0
+
+    async def set_state(self, state: int) -> None:
+        """Change our status icon (0x6e).  UNTESTED live."""
+        await self._send(m.T_SET_STATE, m.SetState(state).pack())
+
+    async def get_my_address(self) -> m.YourAddress:
+        """Our address as seen by the server (0x73 -> 0x74).  UNTESTED live."""
+        return await self.request(m.T_GET_MY_ADDRESS, b"")
+
+    async def open_transfer(self) -> "KDXClient":
+        """Open the second connection the official client uses for file transfers.
+
+        Its handshake uses a 5-byte name (a zero byte plus the session token of the server-info record) and the
+        server key (also from that record) as the Twofish key instead of a password-derived one.  EXPERIMENTAL.
+        """
+        if self.server_info is None:
+            await self.wait_for(lambda e: isinstance(e, m.ServerInfo))
+        info = self.server_info
+        tc = KDXClient(self.host, info.file_port or self.port, account=b"\0" + info.session, password="",
+                       blob=self._blob, key_words=struct.unpack("<8I", info.server_id), timeout=self._timeout)
+        await tc.connect()
+        return tc
+
     async def list_files(self, path=()) -> m.FileList:
         """List a folder of the server's file area; *path* is a sequence of folder names (empty = root)."""
         return await self.request(m.T_FILE_LIST_REQUEST, m.pack_path(path))
@@ -196,6 +250,25 @@ class KDXClient:
 
     async def list_posts(self, group_id: int) -> m.NewsPostList:
         return await self.request(m.T_NEWS_POSTS_REQUEST, struct.pack(">I", group_id))
+
+    async def get_post(self, group_id: int, post_id: int) -> m.NewsPost:
+        return await self.request(m.T_NEWS_GET_POST, m.PostRef(group_id, post_id).pack())
+
+    async def post_news(self, group_id: int, subject: str, text: str):
+        """Post a news message.  Needs an account class with post access.  UNTESTED against a live server."""
+        return await self.request(m.T_NEWS_POST, m.PostNews(group_id, subject.encode("utf-8"), text.encode("utf-8")).pack())
+
+    async def delete_post(self, group_id: int, post_id: int):
+        """UNTESTED against a live server."""
+        return await self.request(m.T_NEWS_DELETE, m.PostRef(group_id, post_id).pack())
+
+    async def set_chat_topic(self, chat_id: int, topic: str):
+        """UNTESTED against a live server."""
+        return await self.request(m.T_CHAT_SET_TOPIC, m.SetChatTopic(chat_id, topic.encode("utf-8")).pack())
+
+    async def invite_to_chat(self, chat_id: int, user_ids, message: str = ""):
+        """UNTESTED against a live server."""
+        return await self.request(m.T_CHAT_INVITE_SEND, m.InviteUsers(chat_id, tuple(user_ids), message.encode("utf-8")).pack())
 
     async def list_chats(self) -> m.ChatList:
         """Ask the server for its chat rooms (0xd6 -> 0xd7)."""

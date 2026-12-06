@@ -51,4 +51,52 @@ def test_message_names():
     from kdx.names import MESSAGE_NAMES, name_of
     assert name_of(m.T_NEWS_LIST) == "Newsgroup List" and name_of(m.T_CHAT_LIST) == "Chat List"
     assert name_of(m.T_CHAT_TOPIC_CHANGED) == "Chat Topic Changed" and name_of(m.T_FILE_LIST) == "File List"
-    assert name_of(0x9999) == "unknown" and len(MESSAGE_NAMES) > 140
+    assert name_of(0x9999) == "unknown" and len(MESSAGE_NAMES) >= 140
+
+
+def test_server_confirmed_requests():
+    # layouts read from the 1620 server's parsers
+    assert m.SetChatTopic(1, b"hi").pack().hex() == "00000001" "00000000" "0000" "02" "00" "6869"
+    inv = m.InviteUsers(7, (1, 2), b"yo").pack()
+    assert inv[:16].hex() == "00000007" "00000000" "0002" "0000" "0000" "00" "02" and inv[0xF] == 2
+    assert inv[0x10:0x18] == struct.pack(">II", 1, 2) and inv.endswith(b"yo")
+    post = m.PostNews(4, b"subj", b"body text").pack()
+    assert post[:0x10].hex() == "00000004" "00000000" "00000000" "0009" "04" "00"
+    assert post[0x10:] == b"subjbody text"
+    assert m.PostRef(4, 9).pack() == struct.pack(">II", 4, 9)
+    with pytest.raises(ValueError):
+        m.PostNews(1, b"x" * 129, b"").pack()
+
+
+def test_topic_changed_and_post_notices():
+    body = struct.pack(">QIIQ", 5, 1, 0x1073, 0) + bytes([3, 2, 0, 0]) + b"newAl"
+    t = m.parse_event(m.T_CHAT_TOPIC_CHANGED, body)
+    assert (t.chat_id, t.user_id, t.topic, t.set_by) == (1, 0x1073, b"new", b"Al")
+    n = m.parse_event(m.T_NEWS_POST_ADDED, struct.pack(">III", 1, 8, 8))
+    assert (n.group_id, n.post_id, n.post_count) == (1, 8, 8)
+    assert m.parse_event(m.T_NEWS_POST_REMOVED, struct.pack(">III", 1, 8, 7)).type == m.T_NEWS_POST_REMOVED
+    assert m.ERROR_NAMES[0x10014].startswith("permission")
+
+
+def test_user_actions_and_transfer_request():
+    assert m.SetState(3).pack() == b"\x03\0\0\0"
+    assert m.parse_event(m.T_USER_STATE_CHANGED, struct.pack(">II", 5, 3)) == m.UserStateChanged(5, 3)
+    assert m.parse_event(m.T_YOUR_ADDRESS, b"\x0a10.0.0.1:1").address == b"10.0.0.1:1"
+    req = m.DownloadRequest(("A", "b.txt")).pack()
+    assert req[:0x18].hex() == "0000000000000000" "ffffffffffffffff" "00000000" "0000" "00" "00"
+    assert req[0x18:] == m.pack_path(["A", "b.txt"])
+
+
+def test_server_info_transfer_fields():
+    body = bytearray(0x4C)
+    body[:0x20] = bytes(range(32))
+    struct.pack_into(">II", body, 0x20, 64000, 0x1098)
+    info = m.ServerInfo.parse(bytes(body))
+    assert (info.file_port, info.session, info.server_key[:3]) == (64000, bytes.fromhex("00001098"), b"\0\1\2")
+
+
+def test_names_corrected():
+    from kdx.names import name_of
+    assert name_of(0x71) == "Get Extra Server Info" and name_of(0x73) == "Get My Address"
+    assert name_of(0xAE) == "Shutdown Server" and name_of(0x98) == "Get User Info"
+    assert name_of(0x70) == "unknown"

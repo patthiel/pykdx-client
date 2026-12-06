@@ -2,7 +2,7 @@
 
 A pure-Python (no dependencies) implementation of the **Haxial KDX** client protocol, reverse engineered so that modern clients
 and UIs can be built on top of it. Work in progress: handshake, encryption, record framing and basic chat are implemented and
-verified against real traffic; login works against a real server (guest or account). See [`TODO.md`](TODO.md), [`docs/PROTOCOL.md`](docs/PROTOCOL.md) and [`docs/CRYPTO.md`](docs/CRYPTO.md) (how the encryption was worked out).
+verified against real traffic; login works against a real server (guest or account). See [`docs/PROGRESS.md`](docs/PROGRESS.md) for where things stand, [`TODO.md`](TODO.md), [`docs/PROTOCOL.md`](docs/PROTOCOL.md) and [`docs/CRYPTO.md`](docs/CRYPTO.md) (how the encryption was worked out).
 
 > Not affiliated with Haxial Software. Written for interoperability. This repository does **not** contain any Haxial binary or
 > Haxial text: the protocol's shared "story" blob must be extracted from a client you own.

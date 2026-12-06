@@ -36,7 +36,9 @@ The server is the best source for message layouts and names (`kdx.names`). Never
 - **No credentials or private hosts** in code, tests, docs or commit messages. Capture-based tests read the password from
   `KDX_PASSWORD`. The one throwaway account in `tests/vectors.json` is the only exception.
 - **Live servers**: only talk to a server the user owns and has told you to use, with a throwaway account, and say what
-  you are about to send. Prefer read-only requests. Never send to a third-party server.
+  you are about to send. Prefer read-only requests. Never send to a third-party server. Connect one at a time with pauses: the author's
+  server rate-limits handshake bursts and stopped answering after about 35 in a short time. Never send admin messages
+  (0x96-0xb6 range: shutdown, settings, upgrade).
 - Do not copy code from Haxial's client. Describe behaviour in your own words; this is a clean-room-style interop effort.
 
 ## How to extend the protocol (the workflow that has worked)

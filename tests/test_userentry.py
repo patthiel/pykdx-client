@@ -118,7 +118,8 @@ def test_chat_list_roundtrip_and_live_sample():
 
 def test_chat_misc():
     assert m.ChatDeleted.parse(struct.pack(">II", 3, 4)) == m.ChatDeleted(3, 4)
-    body = struct.pack(">QI", 5, 9) + bytes(0x0C) + bytes([2, 3, 1, 0]) + b"hiabcT"
+    body = struct.pack(">IIIHHH", 5, 0, 9, 0, 2, 1) + bytes(6) + bytes([2, 3, 1, 0]) + b"hiabcT"
     inv = m.ChatInvite.parse(body)
-    assert (inv.inviter_id, inv.message, inv.name, inv.topic) == (9, b"hi", b"abc", b"T")
+    assert (inv.chat_id, inv.inviter_id, inv.invitee_count, inv.flags) == (5, 9, 2, 1)
+    assert (inv.message, inv.name, inv.topic) == (b"hi", b"abc", b"T")
     assert m.ChatLeave(7).pack() == b"\0\0\0\7"

@@ -156,17 +156,17 @@ picture is the server's logo, which confirms the RGB palette order. Implemented 
 | 0x262 | S->C | a post was added | one post entry (layout from the code) |
 | 0xd7 | S->C | reply to 0xd6: `u32 count` + chat entries (below). **Verified live** |
 | 0xdd | S->C | `u32 chat_id, u32 user_id` - chat deleted by that user |
-| 0xd4 | S->C | invitation to a chat (`ChatInvite`; layout from the code, not seen live) |
-| 0xd2 | S->C | notice about a chat (`ChatNotice`; probably a topic change, not seen live) |
+| 0xd3 | C->S | invite users: `u32 chat_id, u32 0, u16 count, u16 0, u16 0, u8 0, u8 msg_len, count*u32 user ids, message` (server code) |
+| 0xd4 | S->C | invitation: `u32 chat_id, u32 sub_id, u32 inviter_id, .., u16 count @0xe, u16 flags @0x10, u8 msg/name/topic lens @0x18-0x1a, strings @0x1c` (server code) |
+| 0xd1 | C->S | set topic: `u32 chat_id, u32 0, u16 0, u8 len, u8 0, topic` (server keeps 127 bytes; needs a permission bit) |
+| 0xd2 | S->C | topic changed: `u64 time, u32 chat_id, u32 user_id, u64 0, u8 topic_len, u8 nick_len, u16 0, topic, nick` (server code) |
 | 0xd8 | S->C | reply with the same layout as 0xcb (chat created / joined) |
 
 Chat list entry (`ChatInfo`), padded to 4 bytes: `u32 chat_id, u32 sub_id (0 for public chats), u32 0, u16 0, u16 flags,
 u16 user_count, u8 name_len, u8 desc_len, name, description`. Flags: 0x01 private/temporary, 0x02 voice (seen on a
 chat named "Voice Chat"). The join request (0xca) is `[chat_id][sub_id]`, copied from the list entry.
 
-Client requests whose layout is known only from the code and not tested: 0xd1 set topic
-(`u32 chat_id, u32 0, u16 0, u8 len, u8 0, text`), 0xd3 invite users (`u32 chat_id, ..., u16 count, ..., ids, text`),
-0xda ask for editable chat info (`u32 chat_id`, reply 0xdb).
+0xda asks for editable chat info (`u32 chat_id`, reply 0xdb).
 
 Identified but **not yet decoded**: 0xd5, 0xdb, 0xdf, 0xde (client's answer to a voice join), and many others in the
 dispatcher (0x6c-0x76 user actions, 0x8c-0x9a, 0xaa-0xaf, 0xb4-0xb7, 0x190-0x1a7 and 0x1f6-0x226 file/news areas?,
@@ -218,12 +218,13 @@ Account management (0x1f6-0x227: passwords, classes, guest) is a separate group 
 
 ## Message names (from the server binary)
 The 1620 Linux server contains a table of 164 message names. Numbering is sequential inside blocks that start at
-0x64, 0xc8, 0x12c, 0x190, 0x1f6, 0x258, 0x320, 0x384, 0x3e8 and 0x44c; 34 types already decoded from the client and live
+0xc8, 0x12c, 0x190, 0x1f6, 0x258, 0x320, 0x384, 0x3e8 and 0x44c; the first block (0x64-0xb6) has gaps, so only names
+anchored to a type in the server's dispatcher are listed. 34+ types already decoded from the client and live
 traffic all match (see `kdx.names.MESSAGE_NAMES`, `kdx.names.name_of`). Highlights:
 
 | Block | Contents |
 |---|---|
-| 0x64.. | Set Identity (our user entry), User List/Changed/Joined/Departed, Server Info/Icon/Greeting, Ping 0x6c / Pong 0x6d, Set Mini User Icon 0x6e (client status changes), Mini User Icon Changed 0x6f, Get/Extra Server Info, Disconnect User, Broadcast, server settings, ... |
+| 0x64.. | Set Identity (our user entry), User List/Changed/Joined/Departed, Server Info/Icon/Greeting, Ping 0x6c / Pong 0x6d, Set Mini User Icon 0x6e (status change), Mini User Icon Changed 0x6f. **Not contiguous after 0x6f**: Get/Extra Server Info 0x71/0x72, Get My Address / Your Address 0x73/0x74, Disconnect User/Message 0x96/0x97, Get/User Info 0x98/0x99, Send/Rcv Broadcast 0x9a/0x9b, Get/Set Server Settings 0xaa-0xad, Shutdown 0xae, Upgrade 0xaf, Connection Monitor 0xb4.. |
 | 0xc8.. | Create Private Chat 0xc8, Delete Chat 0xc9, Join 0xca, Window Info 0xcb, Leave 0xcc, user joined/departed 0xcd/0xce, chat text 0xcf/0xd0, Set Topic 0xd1, Topic Changed 0xd2, Invite 0xd3, Invitation 0xd4, Get/Chat List 0xd6/0xd7, Create Chat 0xd9, Get/Chat Info 0xda/0xdb, Set Chat 0xdc, Chat Deleted 0xdd, DCC addresses 0xde/0xdf |
 | 0x12c.. | Send Private Message, Incoming Private Message |
 | 0x190.. | File area: list, create folder/alias, delete, trash, rename, move, copy, info, download (3 phases), upload (4 phases), speed limit, volume info, catalog, search |
@@ -236,3 +237,62 @@ traffic all match (see `kdx.names.MESSAGE_NAMES`, `kdx.names.name_of`). Highligh
 
 Because the server has to *produce* every message the client consumes and vice versa, its code is the best reference for
 the layouts still marked unverified (e.g. 0xd2, 0xd4, 0xd1, 0xd3, news post, transfers).
+
+## Layouts confirmed from the server binary (not yet sent to a live server)
+The server's parsers/builders were read in Ghidra (1620 Linux build). Writes are implemented in the library but were
+**not** tested live (they would change the author's server).
+
+| Type | Layout |
+|---|---|
+| 0x261 C->S | `u32 group_id, u32 post_id`; reply 0x262 = one news post. Needs the read bit |
+| 0x263 C->S | post: `u32 group_id, u32 0, u32 0, u16 text_len (<=16384) @0xc, u8 subject_len (<=128) @0xe, u8 0, subject, text`; the server adds author, time and post id; needs the post bit |
+| 0x264 C->S | delete: `u32 group_id, u32 post_id` (own last post, or admin) |
+| 0x265 / 0x266 S->C | post added / deleted: `u32 group_id, u32 post_id, u32 post_count` - ids only, fetch the post with 0x261 |
+| post `str2` | the poster's account name as stored by the server (empty in every post seen) |
+
+## Error codes
+The server throws a numeric code (type-1 record). Counts in the 1620 server, with names inferred from where they are used:
+0x10002 bad or too-short request (171), 0x10014 permission denied (90), 0x10019 (57, unknown), 0x1000a malformed field (43),
+0x1000c not found - chat, newsgroup or post (25), 0x10001 (11), 0x1000d (8), 0x10003 (8), 0x30073/0x30074/0x30076,
+0x40074, 0x1001e, 0x640001/3/5 (rare). `kdx.messages.ERROR_NAMES`.
+
+
+## Transfer connections (file download/upload)
+The official client does not move files over the main connection. It opens a **second connection** with the same
+handshake, but:
+
+* the account name field is 5 bytes: `00` + the *session token* (4 bytes, `ServerInfo.session`, bytes 0x24-0x27 of the 0x69 body);
+* the Twofish key is the **server key** itself (the first 32 bytes of the 0x69 body) instead of a password-derived key
+  (`ServerInfo.server_key`; words are the key read as 8 little-endian u32);
+* the port is `ServerInfo.file_port` (bytes 0x20-0x23; 0 = the main port). One server reported 64000.
+
+Verified live: connecting this way works and a folder listing (0x190) over it returned the same entries as on the main
+connection. The server dispatches a restricted set on such connections: 0x190, 0x192, 0x19c (download), 0x19f (upload) and
+the view-display messages 0x384/0x388/0x389. `KDXClient.open_transfer()` does the handshake.
+
+Download (0x19c, `DownloadRequest`, default flag now 0): see the class docstring. The server (`FUN_08050984`) answers 0x19d (data size, resource
+fork size, times, names, <= 2 KiB) and then 0x19e, a record whose body is the file data, sent in chunks; it clamps the
+start offsets, aligns them to 4096, and queues downloads per user. With the flag byte at 0x17 set to **0** a guest download works: the server answers 0x19d (105 bytes here: 0x00 u64 data
+size, 0x08 u64 resource-fork size, then times, then three length-prefixed strings: name, type text, comment, still to
+be mapped field by field), then one 0x19e record per chunk, then an empty 0x19e record as the end marker. The flag
+value 1 (the official client's default) was refused with 0x10014: it needs an extra access bit (0x40).
+
+## User actions (decoded from the server)
+| Type | Layout |
+|---|---|
+| 0x6c C->S | Ping, empty; the server answers 0x6d (Pong) |
+| 0x6e C->S | set status icon: first byte = new state (`UserEntry.state`); server pushes 0x6f `u32 user_id, u32 state` |
+| 0x73 C->S | Get My Address, empty; reply 0x74 = length-prefixed address string |
+| 0x71 C->S | needs access bit 0x04 at +0x4b: reply 0x72 = 0x30-byte header (start time, now, uptime seconds, ...) + a length-prefixed string |
+| 0x96-0x9b | Disconnect User (admin) / Disconnect Message; Get User Info / User Info; Send / Receive Broadcast |
+| 0xaa-0xaf | admin: Get/Set Server Settings (the body is the server's settings file, `KDXServer.stg`), Shutdown Server (body: `u16` mode (1-7) + message; the server broadcasts the message with 0x97 and exits after 5 s), Upgrade Server Software |
+| 0xb4, 0xb6 | Connection Monitor open/close (admin; reply 0xb5 lists connections) |
+
+The admin messages are documented from the server code only. They can shut down or reconfigure a server and must never
+be sent to a server you do not run.
+
+## Known quirks
+* **Blob offset beyond the text**: roughly one handshake in six, a 1620 server asked for a quote at an offset past the
+  end of the 1578-byte shared text (1638 seen). `BlobOffsetError`; the client retries. Cause unknown (the server derives
+  the range from a caller-supplied length).
+* **Rate limiting**: bursts of handshakes get the connection refused or closed before the hello.

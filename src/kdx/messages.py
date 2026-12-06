@@ -31,6 +31,19 @@ T_NEWS_LIST = 0x25E         # S->C
 T_NEWS_POSTS_REQUEST = 0x25F  # C->S [u32 group_id]
 T_NEWS_POSTS = 0x260        # S->C
 T_NEWS_POST_EVENT = 0x262   # S->C  one NewsPost pushed
+T_CHAT_SET_TOPIC = 0xD1     # C->S
+T_CHAT_INVITE_SEND = 0xD3   # C->S
+T_NEWS_GET_POST = 0x261     # C->S [u32 group][u32 post]
+T_NEWS_POST = 0x263         # C->S post a message
+T_NEWS_DELETE = 0x264       # C->S [u32 group][u32 post]
+T_NEWS_POST_ADDED = 0x265   # S->C
+T_NEWS_POST_REMOVED = 0x266 # S->C
+T_PING = 0x6C              # C->S empty; reply 0x6d (Pong)
+T_SET_STATE = 0x6E          # C->S
+T_USER_STATE_CHANGED = 0x6F # S->C
+T_GET_MY_ADDRESS = 0x73     # C->S empty; reply 0x74
+T_YOUR_ADDRESS = 0x74       # S->C
+T_DOWNLOAD = 0x19C          # C->S (transfer connection)
 T_CHAT_LEAVE = 0xCC         # C->S  [u32 chat_id]
 T_CHAT_LIST_REQUEST = 0xD6  # C->S  empty body
 T_CHAT_LIST = 0xD7          # S->C  reply to 0xd6
@@ -232,15 +245,16 @@ class UserLeft:
 
 @dataclass
 class ServerInfo:
-    """S->C 0x69, decoded from ``FUN_00435bd0``::
+    """S->C 0x69 "Server Info", decoded from ``FUN_00435bd0`` and the transfer-connection setup in the client::
 
-        0x00 32 bytes  server id (stored by the client, meaning unknown)
-        0x20 u32 / 0x24 u32   two values the client stores (+0x2e8, +0xc); unknown
-        0x28 u16  server version (0x0640 = 1600 matches the client; 1620 seen; lower/higher makes the client warn)
-        0x2a u8   unknown
-        0x46 u16  compared with 2 (protocol revision?)
+        0x00 32 bytes  server key: the Twofish key of *transfer connections* (see :class:`kdx.client.TransferClient`)
+        0x20 u32       file-transfer port (0 = use the main port)
+        0x24 u32       session token, sent in the transfer connection's hello
+        0x28 u16       server version (0x0640 = 1600 matches the client; 1620 seen; lower/higher makes the client warn)
+        0x2a u8        unknown
+        0x46 u16       compared with 2 (protocol revision?)
         0x48 u8 name_len (<=63) | 0x49 u8 text2_len (<=255) | 0x4a u8 text3_len (<=127)
-        0x4c      name, text2 (tagline), text3 (the server's own host:port)
+        0x4c           name, text2 (tagline), text3 (the server's own host:port)
     """
     server_id: bytes
     version: int
@@ -248,6 +262,12 @@ class ServerInfo:
     name: bytes
     text2: bytes
     text3: bytes
+    file_port: int = 0
+    session: bytes = b"\0\0\0\0"
+
+    @property
+    def server_key(self) -> bytes:
+        return self.server_id
 
     @classmethod
     def parse(cls, body: bytes) -> "ServerInfo":
@@ -258,7 +278,8 @@ class ServerInfo:
             raise ValueError("short")
         p = 0x4C
         return cls(body[:0x20], struct.unpack_from(">H", body, 0x28)[0], struct.unpack_from(">H", body, 0x46)[0],
-                   body[p:p + l1], body[p + l1:p + l1 + l2], body[p + l1 + l2:p + l1 + l2 + l3])
+                   body[p:p + l1], body[p + l1:p + l1 + l2], body[p + l1 + l2:p + l1 + l2 + l3],
+                   struct.unpack_from(">I", body, 0x20)[0], body[0x24:0x28])
 
 
 @dataclass
@@ -442,15 +463,18 @@ class ChatDeleted:
 
 @dataclass
 class ChatInvite:
-    """S->C 0xd4, decoded from ``FUN_0042f620``: an invitation to a chat.  Big-endian::
+    """S->C 0xd4 "Chat Invitation", layout confirmed from the server's builder (``FUN_080591ac``).  Big-endian::
 
-        0x00 u64 time   0x08 u32 inviter user_id   0x0e u16 / 0x10 u16 (two numbers the client shows)
+        0x00 u32 chat_id   0x04 u32 sub_id   0x08 u32 inviter user_id
+        0x0e u16 invitee_count   0x10 u16 chat flags
         0x18 u8 message_len   0x19 u8 name_len   0x1a u8 topic_len
-        0x1c message, name, topic
-    UNVERIFIED against live traffic (needs a second user).
+        0x1c message, chat name, chat topic
     """
-    time: int
+    chat_id: int
+    sub_id: int
     inviter_id: int
+    invitee_count: int
+    flags: int
     message: bytes
     name: bytes
     topic: bytes
@@ -459,24 +483,55 @@ class ChatInvite:
     def parse(cls, body: bytes) -> "ChatInvite":
         if len(body) < 0x1C:
             raise ValueError("short")
-        t, inviter = struct.unpack_from(">QI", body, 0)
+        cid, sub, inviter = struct.unpack_from(">III", body, 0)
+        count, flags = struct.unpack_from(">HH", body, 0x0E)
         a, b, c = body[0x18], body[0x19], body[0x1A]
         if len(body) < 0x1C + a + b + c:
             raise ValueError("short")
         p = 0x1C
-        return cls(t, inviter, body[p:p + a], body[p + a:p + a + b], body[p + a + b:p + a + b + c])
+        return cls(cid, sub, inviter, count, flags, body[p:p + a], body[p + a:p + a + b], body[p + a + b:p + a + b + c])
+
+
+@dataclass
+class InviteUsers:
+    """C->S 0xd3 "Chat Invite" (layout from the server's parser).
+    ``[u32 chat_id][u32 0][u16 count][u16 0][u16 0][u8 0][u8 message_len][count * u32 user_id][message]``;
+    the server keeps at most 20 ids and a message of up to 255 bytes."""
+    chat_id: int
+    user_ids: tuple
+    message: bytes = b""
+
+    def pack(self) -> bytes:
+        if len(self.message) > 255 or len(self.user_ids) > 0xFFFF:
+            raise ValueError("too long")
+        head = struct.pack(">IIHHHBB", self.chat_id, 0, len(self.user_ids), 0, 0, 0, len(self.message))
+        return head + struct.pack(">%dI" % len(self.user_ids), *self.user_ids) + self.message
+
+
+@dataclass
+class SetChatTopic:
+    """C->S 0xd1 "Set Chat Topic": ``[u32 chat_id][u32 0][u16 0][u8 len][u8 0][topic]`` (the server keeps <=127 bytes)."""
+    chat_id: int
+    topic: bytes
+
+    def pack(self) -> bytes:
+        if len(self.topic) > 127:
+            raise ValueError("topic too long")
+        return struct.pack(">IIHBB", self.chat_id, 0, 0, len(self.topic), 0) + self.topic
 
 
 @dataclass
 class ChatTopicChanged:
-    """S->C 0xd2 "Chat Topic Changed" (named by the server's message table), decoded from ``FUN_0042f2c0``.
-    ``[u64 time][u32 chat_id][u32 user_id][..to 0x18][u8 len_a @0x18][u8 len_b @0x19][..][a, b @0x1c]``.
-    The two texts are probably the new topic and a related string (UNVERIFIED)."""
+    """S->C 0xd2 "Chat Topic Changed", layout confirmed from the server's builder (``FUN_08058eac``)::
+
+        0x00 u64 time   0x08 u32 chat_id   0x0c u32 user_id (who changed it)   0x10 u64 0
+        0x18 u8 topic_len   0x19 u8 set_by_len   0x1a u16 0   0x1c topic, set_by (the user's nick)
+    """
     time: int
     chat_id: int
     user_id: int
-    a: bytes
-    b: bytes
+    topic: bytes
+    set_by: bytes
 
     @classmethod
     def parse(cls, body: bytes) -> "ChatTopicChanged":
@@ -488,6 +543,14 @@ class ChatTopicChanged:
             raise ValueError("short")
         return cls(t, cid, uid, body[0x1C:0x1C + la], body[0x1C + la:0x1C + la + lb])
 
+    # old attribute names
+    @property
+    def a(self) -> bytes:
+        return self.topic
+
+    @property
+    def b(self) -> bytes:
+        return self.set_by
 
 ChatNotice = ChatTopicChanged   # old name
 T_CHAT_NOTICE = T_CHAT_TOPIC_CHANGED
@@ -531,6 +594,16 @@ class ErrorReply:
             raise ValueError("short")
         return cls(*struct.unpack(">II", body[:8]), body[8:])
 
+
+#: Error codes, named from how the server uses them (counts in the 1620 server: 0x10002 x171, 0x10014 x90,
+#: 0x10019 x57, 0x1000a x43, 0x1000c x25).  Names are inferred from context, not documented.
+ERROR_NAMES = {
+    0x10002: "bad or too-short request",
+    0x1000A: "malformed field in request",
+    0x1000C: "not found (chat, newsgroup, post)",
+    0x10014: "permission denied (access class)",
+    0x30068: "folder or file not found",
+}
 
 FILE_FOLDER = 0x02    # FileEntry.flags (low byte)
 FILE_ALIAS = 0x40
@@ -677,7 +750,8 @@ class NewsPost:
         0x00 u64 time  0x08 u32 group_id  0x0c u32 post_id  0x10 u32 ?  0x14 u32 ?   (the last two were 0)
         0x18 u16 text_len  0x1a u16 ?  0x1c u8 author_len  0x1d u8 len2  0x1e u8 subject_len  0x1f u8 ?
         0x20 author, str2, subject, text (text_len bytes); padded to 4 bytes
-    ``str2`` was always empty.
+    ``str2`` is the poster's account name as the server stores it (empty in every post seen).
+    The server builds this from a client's 0x263 (:class:`PostNews`).
     """
     group_id: int
     post_id: int
@@ -732,6 +806,103 @@ class NewsPostList:
             out.append(post)
             p += size
         return cls(gid, flags, out)
+
+
+@dataclass
+class PostNews:
+    """C->S 0x263 "Post News Message" (layout from the server's parser ``FUN_0805d758``)::
+
+        0x00 u32 group_id  0x04 u32 0  0x08 u32 0  0x0c u16 text_len (<=16384)  0x0e u8 subject_len (<=128)  0x0f u8 0
+        0x10 subject, text
+    The server fills in author, time and post id.  Needs the "post" access bit."""
+    group_id: int
+    subject: bytes
+    text: bytes
+
+    def pack(self) -> bytes:
+        if len(self.subject) > 128 or len(self.text) > 0x4000:
+            raise ValueError("subject or text too long")
+        return struct.pack(">IIIHBB", self.group_id, 0, 0, len(self.text), len(self.subject), 0) + self.subject + self.text
+
+
+@dataclass
+class PostRef:
+    """``[u32 group_id][u32 post_id]``: body of 0x261 "Get News Message" (reply 0x262 = one :class:`NewsPost`)
+    and of 0x264 "Delete News Message"."""
+    group_id: int
+    post_id: int
+
+    def pack(self) -> bytes:
+        return struct.pack(">II", self.group_id, self.post_id)
+
+
+@dataclass
+class NewsPostCount:
+    """S->C 0x265 "News Message Posted" / 0x266 "News Message Deleted": ``[u32 group_id][u32 post_id][u32 post_count]``.
+    Only ids are pushed: fetch the post with 0x261."""
+    type: int
+    group_id: int
+    post_id: int
+    post_count: int
+
+    @classmethod
+    def parse(cls, type_: int, body: bytes) -> "NewsPostCount":
+        if len(body) < 12:
+            raise ValueError("short")
+        return cls(type_, *struct.unpack_from(">III", body))
+
+
+@dataclass
+class SetState:
+    """C->S 0x6e: change our status icon.  The server needs >= 4 bytes and uses the first as the new state
+    (``UserEntry.state``); it then pushes :class:`UserStateChanged` (0x6f) to everyone."""
+    state: int
+
+    def pack(self) -> bytes:
+        return bytes([self.state & 0xFF, 0, 0, 0])
+
+
+@dataclass
+class UserStateChanged:
+    """S->C 0x6f: ``[u32 user_id][u32 state]``."""
+    user_id: int
+    state: int
+
+    @classmethod
+    def parse(cls, body: bytes) -> "UserStateChanged":
+        return cls(*struct.unpack(">II", body[:8]))
+
+
+@dataclass
+class YourAddress:
+    """S->C 0x74 reply to an empty 0x73 "Get My Address": a length-prefixed string with our address as the server sees it."""
+    address: bytes
+
+    @classmethod
+    def parse(cls, body: bytes) -> "YourAddress":
+        if not body or len(body) < 1 + body[0]:
+            raise ValueError("short")
+        return cls(body[1:1 + body[0]])
+
+
+@dataclass
+class DownloadRequest:
+    """C->S 0x19c on a *transfer connection* (see :meth:`kdx.client.KDXClient.open_transfer`), layout from the
+    official client and the server's parser::
+
+        0x00 u64 start offset of the data fork   0x08 u64 start offset of the second (resource) fork,
+        0xFFFFFFFFFFFFFFFF = skip it   0x10 u32 0  0x14 u16 0  0x16 u8 0   0x17 u8 flag (0 works for a guest; the official
+        client's default 1 needs an extra access bit: error 0x10014)   0x18 path (see pack_path)
+    The server answers 0x19d (sizes, times, names) and then streams the data as a 0x19e record.  Verified live with flag 0:
+    0x19d, one 0x19e per chunk, then an empty 0x19e.
+    """
+    path: tuple
+    offset: int = 0
+    rsrc_offset: int = 0xFFFFFFFFFFFFFFFF
+    flag: int = 0
+
+    def pack(self) -> bytes:
+        return struct.pack(">QQIHBB", self.offset, self.rsrc_offset, 0, 0, 0, self.flag) + pack_path(self.path)
 
 
 @dataclass
@@ -804,6 +975,10 @@ def parse_event(type_: int, body: bytes, *, is_reply: bool = False, seq: int = 0
             return ServerLogo.parse(body)
         if type_ == T_SERVER_BANNER:
             return ServerBanner.parse(body)
+        if type_ == T_USER_STATE_CHANGED:
+            return UserStateChanged.parse(body)
+        if type_ == T_YOUR_ADDRESS:
+            return YourAddress.parse(body)
         if type_ == T_ERROR:
             return ErrorReply.parse(body)
         if type_ == T_FILE_LIST:
@@ -812,6 +987,8 @@ def parse_event(type_: int, body: bytes, *, is_reply: bool = False, seq: int = 0
             return NewsGroupList.parse(body)
         if type_ == T_NEWS_POSTS:
             return NewsPostList.parse(body)
+        if type_ in (T_NEWS_POST_ADDED, T_NEWS_POST_REMOVED):
+            return NewsPostCount.parse(type_, body)
         if type_ == T_NEWS_POST_EVENT:
             return NewsPost.parse(body)
         if type_ == T_CHAT_LIST:

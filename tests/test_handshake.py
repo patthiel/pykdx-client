@@ -74,3 +74,13 @@ def test_captured_auth_verifies_with_real_blob(vectors, real_blob):
     assert c.auth_bytes().hex() != ""                                # and we can build ours
     # our auth must equal what the official client sent, up to the free-choice seed word
     assert c.auth_bytes() == bytes.fromhex(vectors["c_auth"])
+
+
+def test_blob_offset_error_is_specific():
+    import pytest
+    from kdx.handshake import BlobOffsetError, HandshakeError, make_auth
+    from kdx.crypto import BlockCipher, password_key, password_key_words
+    blob = synthetic_blob()
+    with pytest.raises(BlobOffsetError) as e:
+        make_auth(password_key_words("x"), BlockCipher(password_key("x")), bytes(12), blob, len(blob) - 5)
+    assert isinstance(e.value, HandshakeError) and e.value.offset == len(blob) - 5

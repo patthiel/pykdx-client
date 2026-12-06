@@ -32,6 +32,17 @@ class HandshakeError(Exception):
     pass
 
 
+class BlobOffsetError(HandshakeError):
+    """The peer asked for a quote beyond the end of our copy of the shared text.
+
+    Seen against a real 1620 server (offset 1638 with a 1578-byte blob) in roughly one handshake in six; the cause
+    is not understood yet (see TODO.md).  A fresh connection picks a new random offset, so retrying works."""
+
+    def __init__(self, offset: int, size: int):
+        super().__init__(f"peer asked for blob offset {offset} but our blob has only {size} bytes")
+        self.offset, self.size = offset, size
+
+
 class AuthRejected(HandshakeError):
     """The peer's auth message carried a non-OK status code (1..4)."""
 
@@ -101,7 +112,7 @@ def make_auth(key_words: tuple[int, ...], cipher: BlockCipher, peer_nonce: bytes
     """Build our 44-byte auth message (``peer_*`` come from the peer's hello)."""
     quote = blob[peer_blob_offset:peer_blob_offset + PROOF_LEN]
     if len(quote) != PROOF_LEN:
-        raise HandshakeError("peer asked for a blob offset beyond our blob; wrong blob?")
+        raise BlobOffsetError(peer_blob_offset, len(blob))
     raw = _proof(key_words, peer_nonce, cipher) + quote + bytes([status, 0, 0, 0])
     return lcg_xor(raw)
 
