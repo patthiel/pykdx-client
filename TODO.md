@@ -1,0 +1,50 @@
+# TODO
+
+Legend: **[BLOCKER]** stops a useful client · **[VERIFY]** modelled but not confirmed · **[RESEARCH]** unknown territory.
+Evidence so far: 3 captures (1 clean) of a KDX 1600 Windows client against a KDX server, 1 test account, no second user online.
+
+## Step 1 - Decode the login body (0x64 / 0x65)   **mostly DONE (static analysis)**
+Decoded from the Windows exe (`FUN_00403fb0` writer, `FUN_00445440` reader) and confirmed by a byte-exact repack of the real capture:
+the 0x64 body is a *user entry* (28-byte header + icon + nick + status text), and 0x65 is the **user list** made of the same entries (see `kdx.messages.UserEntry`, `docs/PROTOCOL.md`).
+- [x] Field layout, string limits (nick 63, status 127), 4-byte padding in lists; 0x66/0x67/0x68/0x69 layouts.
+- [x] Live-verified (2026-12-06, own server): a stripped entry logs in, joins room 1 and chats.
+- [ ] Meaning of `state` (0x06 sent, 2 = departed, 9 in 0x68), `flags` bits (0x04, 0x02), `icon_id` (0x296a), `color_a/b/c`, and what the icon blob is (1794 bytes, starts `03 ff`, high-entropy: compressed/encrypted?).
+      Capture logins with different nick/colour/away/icon settings and diff.
+- [ ] `color_c` = `03ff00` is filled by the server: a user-class colour or an access mask? Capture accounts with different access classes.
+- [ ] With other users online, our entry is NOT first (seen: other user first, us last). `KDXClient` now matches by nick (taking the last match); find the authoritative id (0x69 `+0x20/+0x24`? 0x6c/0x6d?).
+- [ ] Error paths: wrong password (handshake status 1..4?), banned/denied account, server full, version mismatch ("server running a newer/older KDX"), duplicate login.
+- [ ] **[VERIFY]** Password rules: case sensitivity, non-ASCII encoding, max length. Only an ASCII password has been tested.
+- [ ] **[VERIFY]** Does the server enforce the nonce pattern (`...03a4` low word)? We copy it to be safe.
+- [x] Empty password (built-in key) works live: guest login with empty account + password is accepted on the test server; it keeps the nick we send (`KDXClient(nick=...)`).
+- [x] Guest login verified on the author's server (may be a server setting).
+
+## Step 2 - Decode server data   **[RESEARCH]**
+- [x] 0x69 (131 B) = server info (name, tagline, host:port, version 1620 here): `ServerInfo`. Unknown: first 32 bytes, two u32s.
+- [ ] 0x6a (JPEG), 0x6b (text banner): confirm purpose (logo / MOTD) and whether the client must acknowledge them.
+- [x] User list: 0x65 (list), 0x66 (update), 0x67 (join), 0x68 (leave) - see `UserEntry`, `UserUpdate`, `UserLeft`. Still to do: track them in `KDXClient` and expose a roster.
+- [ ] Chat rooms: list rooms, join/leave, topic, who is in a room. Only `0xca`/`0xcb` for room 1 is seen.
+- [ ] **[VERIFY]** Chat event field 3 (`unknown`) and the two zero fields in `ChatSend` - capture with two users, whispers, actions, emotes.
+- [ ] **[VERIFY]** Private messages: is `user_id` in 0x12d the sender or the recipient? Needs two accounts online.
+- [ ] **[VERIFY]** Text encoding (latin-1 vs UTF-8 vs code page) and maximum message length; control characters.
+- [ ] File area: listing, folders ("Wallpaper", "UPLOADS" were visible), permissions, upload/download (separate port, optional unencrypted data - see docs).
+- [ ] News, trackers, voice chat (UDP?), DCC (client-to-client `kdxclient:`/`kdxdcc:` URLs), server admin/account management.
+- [ ] Keepalive: the client sends small records periodically (the official client logs "failed to respond to KDX ping"). Identify the ping type and required interval; implement in `KDXClient`.
+- [ ] Disconnect semantics (clean logout record? or just FIN?), and server-initiated kick/ban messages.
+- [ ] Long messages / large records: records > 16 KB, TCP segmentation (handled), `0x40000` limit.
+
+## Step 3 - Minimal prototype client against a live server   **[BLOCKER]**
+The library passes 17 offline tests (byte-exact replay of a real handshake and real records, loopback client/server) but has **not yet talked to a real server**.
+- [ ] Live test (opt-in, own server, throwaway account): connect -> handshake -> login with a captured profile -> join room 1 -> send/receive chat.
+- [ ] Decide how a user supplies the story blob (`python -m kdx.blob KDXClient.exe`) - legal review: do not ship Haxial's text.
+- [ ] Reconnect/backoff, timeouts, graceful close, handling of server push before login reply.
+- [ ] Keepalive task (see Step 2).
+- [ ] Example UIs: CLI chat client in `examples/`, then a Textual TUI.
+- [ ] Packaging: publish to PyPI as `pykdx-client` (import name stays `kdx`), CI on 3.9-3.13.
+
+## Cross-cutting
+- [ ] **[VERIFY]** Linux BETA5 vs Windows 1600 differences. BETA5 uses a plain header (hook is a no-op); other differences unknown. Which versions does the server accept (hello `version` byte = 1 in both)?
+- [ ] **[VERIFY]** Handshake status codes 1..4 and the version-mismatch warnings.
+- [ ] **[RESEARCH]** Server side: a KDX-compatible server (the library's `Handshake` is already symmetric) - useful for tests and for independent servers.
+- [ ] Security review: the protocol is ECB-mode Twofish with a password-hash key, a weakly obfuscated hello and a static shared blob - fine to interoperate with, but a *new* design for modern clients should not copy those choices. Document upgrade path.
+- [ ] **[VERIFY]** Replay/ordering: does the server enforce seq monotonicity? We start from a random value like the official client.
+- [ ] Legal: the work is for interoperability; do not redistribute Haxial binaries/story text; keep captures free of real credentials (the test vectors use a throwaway account).

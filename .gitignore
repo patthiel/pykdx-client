@@ -1,0 +1,12 @@
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.venv/
+# never commit Haxial binaries, the extracted story blob, or captures with real credentials
+*.exe
+*.lexe
+story.bin
+*.pcap
+profile.bin
+.DS_Store
+

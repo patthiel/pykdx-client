@@ -1,0 +1,183 @@
+<title>KDX Protocol Notes</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap">
+<style>
+/* Layout: one reading column, a layer-stack diagram up front, tables for wire formats. */
+:root {
+  --bg: #f6f7f5;
+  --fg: #1c2321;
+  --muted: #5b6662;
+  --line: #d9ded9;
+  --panel: #ffffff;
+  --accent: #0f6b5c;
+  --accent-soft: #dff0ea;
+  --warn: #9a5b00;
+  --warn-soft: #fbefd9;
+  --bad: #a3322b;
+  --bad-soft: #f8e1de;
+  --code-bg: #eceee9;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-head: "Space Grotesk", "Inter", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121715; --fg: #e4eae6; --muted: #98a59f; --line: #2c3632; --panel: #1a211e;
+    --accent: #4fc4a9; --accent-soft: #17332c; --warn: #e3ad58; --warn-soft: #36290f;
+    --bad: #ef8a80; --bad-soft: #3a1f1c; --code-bg: #232c28; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #121715; --fg: #e4eae6; --muted: #98a59f; --line: #2c3632; --panel: #1a211e;
+  --accent: #4fc4a9; --accent-soft: #17332c; --warn: #e3ad58; --warn-soft: #36290f;
+  --bad: #ef8a80; --bad-soft: #3a1f1c; --code-bg: #232c28; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg); font: 15px/1.6 var(--font-body);
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 40px 72px;
+}
+main { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 44px; }
+h1, h2, h3 { font-family: var(--font-head); text-wrap: balance; line-height: 1.2; margin: 0; }
+h1 { font-size: clamp(28px, 5vw, 40px); letter-spacing: -0.01em; }
+h2 { font-size: 22px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+h3 { font-size: 16px; }
+p { margin: 0; max-width: 68ch; }
+section { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.lede { font-size: 17px; color: var(--muted); }
+code, .mono { font-family: var(--font-mono); font-size: 0.88em; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+pre { font-family: var(--font-mono); font-size: 13px; background: var(--code-bg); padding: 14px 16px; border-radius: 6px; overflow-x: auto; margin: 0; line-height: 1.5; }
+pre code { background: none; padding: 0; font-size: inherit; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; min-width: 520px; }
+th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-family: var(--font-head); font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 500; }
+td.num { font-family: var(--font-mono); white-space: nowrap; }
+.stack { display: flex; flex-direction: column; gap: 6px; }
+.layer { display: grid; grid-template-columns: 150px 1fr auto; gap: 4px 16px; align-items: baseline; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; }
+.layer b { font-family: var(--font-head); }
+.layer span.d { color: var(--muted); min-width: 0; }
+.tag { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 99px; white-space: nowrap; }
+.ok { background: var(--accent-soft); color: var(--accent); }
+.partial { background: var(--warn-soft); color: var(--warn); }
+.open { background: var(--bad-soft); color: var(--bad); }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+.fact { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; }
+.fact b { display: block; font-family: var(--font-head); font-size: 24px; color: var(--accent); font-variant-numeric: tabular-nums; }
+.fact span { color: var(--muted); font-size: 13px; }
+.todo { display: flex; flex-direction: column; gap: 10px; }
+.step { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; }
+.step ul { margin: 0; padding-left: 18px; color: var(--muted); }
+.note { background: var(--warn-soft); border-radius: 6px; padding: 12px 14px; color: var(--fg); }
+@media (max-width: 560px) { .layer { grid-template-columns: 1fr; } }
+</style>
+
+<main>
+  <header class="stack">
+    <h1>KDX Protocol Notes</h1>
+    <p class="lede">Reverse engineering the Haxial KDX client protocol so that modern clients and UIs can be built on it. Progress report and a first Python library.</p>
+  </header>
+
+  <section>
+    <h2>Where things stand</h2>
+    <p>The wire format is now understood from the TCP handshake up to individual chat messages. A dependency-free Python library reproduces the official client's handshake, authentication message and records <b>byte for byte</b>, and decodes every record in a full login-and-chat capture. It has not yet talked to a live server, and the login body (the user profile record) is not decoded, so a client currently needs a profile blob captured from a real session.</p>
+    <div class="facts">
+      <div class="fact"><b>17</b><span>offline tests passing, including byte-exact replay of a real session</span></div>
+      <div class="fact"><b>0</b><span>runtime dependencies (Twofish written in pure Python)</span></div>
+      <div class="fact"><b>11</b><span>message types identified so far</span></div>
+      <div class="fact"><b>0</b><span>live-server tests so far</span></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>The protocol in four layers</h2>
+    <div class="stack">
+      <div class="layer"><b>Handshake</b><span class="d">Both peers send an obfuscated hello (account name in the clear, a nonce) and a 44-byte proof of the password hash plus a quote from a shared text blob.</span><span class="tag ok">verified</span></div>
+      <div class="layer"><b>Key</b><span class="d">256-bit Twofish key from the password: SHA-1 words, repeated words, and a seed-1 FNV-1 checksum.</span><span class="tag ok">verified</span></div>
+      <div class="layer"><b>Records</b><span class="d">A scrambled 16-byte header (type, flags, sequence, length) then the body, all Twofish-256 in ECB mode, padded to 16 bytes.</span><span class="tag ok">verified</span></div>
+      <div class="layer"><b>Messages</b><span class="d">Big-endian field lists. Chat and private messages are decoded; the login profile and server data are not.</span><span class="tag partial">partial</span></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>How it was found</h2>
+    <p>Three sources fed each other. The Linux BETA5 client (a stripped 32-bit ELF) was decompiled in Ghidra and gave the structure: the handshake state machine, the SHA-1 and Twofish code, the record sender. Packet captures of the newer Windows 1600 client (run under Wine) against a private test server provided ground truth. Test accounts with known passwords let each theory be checked: the handshake proof only matches when the key derivation is exactly right.</p>
+    <p>One surprise slowed things down. The two client builds disagree about the record header. BETA5 sends it plain, while the 1600 build installs a scrambler (a rotate and XOR per field) that the Linux binary never runs. The fix was to find the function pointer the newer client stores in each connection and decompile that.</p>
+  </section>
+
+  <section>
+    <h2>Wire format</h2>
+    <h3>Record header (KDX 1600)</h3>
+    <p>Four big-endian 32-bit words, each transformed before the whole block is encrypted:</p>
+    <div class="scroll"><table>
+      <tr><th>Word</th><th>Holds</th><th>Scrambled as</th></tr>
+      <tr><td class="num">w0</td><td>message type</td><td class="num">rotl(type, 13) ^ 0x6e7dfd34</td></tr>
+      <tr><td class="num">w1</td><td>flags (<code>0x10000</code> = reply)</td><td class="num">rotr(flags, 6) ^ 0xe152da04</td></tr>
+      <tr><td class="num">w2</td><td>sequence number</td><td class="num">rotl(seq, 7) ^ 0xa95a759b</td></tr>
+      <tr><td class="num">w3</td><td>body length</td><td class="num">rotr(len, 3) ^ 0x06992e25</td></tr>
+    </table></div>
+    <p>A reply carries the request's sequence number. Sequence numbers start at a random value in each direction.</p>
+
+    <h3>Messages seen in captures</h3>
+    <div class="scroll"><table>
+      <tr><th>Type</th><th>Direction</th><th>Meaning</th><th>Status</th></tr>
+      <tr><td class="num">0x64 / 0x65</td><td>C→S / S→C</td><td>Login: a ~1.9 KB user profile; the reply echoes it with the assigned user id and access bits</td><td><span class="tag open">layout unsolved</span></td></tr>
+      <tr><td class="num">0x69, 0x6a, 0x6b</td><td>S→C</td><td>Sent after login: 131 unknown bytes, a JPEG, an ASCII-art text banner</td><td><span class="tag open">unknown</span></td></tr>
+      <tr><td class="num">0xca / 0xcb</td><td>C→S / S→C</td><td>Join or query a chat room; reply contains the room name</td><td><span class="tag partial">partly decoded</span></td></tr>
+      <tr><td class="num">0xcf / 0xd0</td><td>C→S / S→C</td><td>Send chat; server broadcast with the sender id</td><td><span class="tag ok">decoded</span></td></tr>
+      <tr><td class="num">0x12c / 0x12d</td><td>C→S / S→C</td><td>Private message</td><td><span class="tag partial">sender vs recipient unverified</span></td></tr>
+    </table></div>
+<pre><code>chat, client to server   [chat_id u32][0 u32][0 u32] text
+chat, server to client   [chat_id u32][sender_id u32][0 u32] text
+private message          [user_id u32][0][0][0] text</code></pre>
+  </section>
+
+  <section>
+    <h2>The library</h2>
+    <p>Layers can be used separately, so authors of other UIs can take only what they need.</p>
+<pre><code>kdx.crypto      password key, Twofish-256 ECB, handshake obfuscation
+kdx.handshake   hello and auth messages, symmetric (client or server role)
+kdx.records     header scrambler, incremental RecordReader, RecordWriter
+kdx.messages    typed bodies: ChatSend, ChatEvent, PrivateEvent, LoginReply...
+kdx.client      KDXClient: asyncio, awaitable requests plus an event stream
+kdx.capture     python -m kdx.capture cap.pcap PASSWORD  (decode captures)
+kdx.blob        extract the shared handshake text from a client you own</code></pre>
+<pre><code>async with kdx.KDXClient(host, account="me", password="secret",
+                         blob=blob, profile=profile) as c:
+    await c.login()
+    await c.join_chat(1)
+    await c.send_chat(1, "hello from python")
+    async for ev in c.events():
+        print(ev)</code></pre>
+    <p>The Twofish implementation was written from the specification, because the only package on PyPI is unmaintained and fails to import on Python 3.12. It passes the three official known-answer vectors and agrees with the old C package on 600 random key and block pairs.</p>
+    <div class="note"><b>Not shipped on purpose.</b> The handshake needs a 1,578-byte text that is embedded, with a copyright notice, in the official client. The library does not contain it. <code>kdx.blob</code> extracts it from a copy of the client that you own.</div>
+  </section>
+
+  <section>
+    <h2>What comes next</h2>
+    <div class="todo">
+      <div class="step"><h3>1. Decode the login body</h3>
+        <ul><li>Name the fields of the 0x64 profile (it is identical across sessions and echoed by the server with two fields changed).</li>
+        <li>Learn what the access value <code>0x03ff</code> means, and what failed logins look like.</li>
+        <li>Check password rules: case sensitivity, non-ASCII text, empty passwords.</li></ul></div>
+      <div class="step"><h3>2. Decode server data</h3>
+        <ul><li>The user list, room list and the 131-byte record that follows login.</li>
+        <li>Private messages with two users online, so sender and recipient can be told apart.</li>
+        <li>Keepalive pings, disconnects, then the file area and transfers (a separate port).</li></ul></div>
+      <div class="step"><h3>3. Prototype client against a live server</h3>
+        <ul><li>One opt-in test on an owned server with a throwaway account: connect, log in, join a room, chat.</li>
+        <li>Then keepalive, reconnect, a command-line chat example and packaging for PyPI.</li></ul></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Caveats</h2>
+    <ul>
+      <li>Everything comes from one server, one test account and a handful of captures. Unusual cases (long messages, other account types, error paths) are untested.</li>
+      <li>The protocol itself is dated. It uses ECB-mode encryption, a weakly obfuscated hello and a static shared text. The library interoperates with it, but a new design should not copy those choices.</li>
+      <li>This is independent work for interoperability and is not affiliated with Haxial Software. No Haxial binaries or text are included in the library.</li>
+    </ul>
+  </section>
+</main>
