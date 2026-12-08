@@ -6,8 +6,10 @@ Evidence so far: 3 captures of a KDX 1600 client, live read-only checks against 
 ## Next (suggested order)
 The Rust project's `docs/protocol/messages/` gives the layouts for almost everything below (credit and licence: README).
 1. **Uploads** (415 -> 416, then 417 data and 418 done): upload to a folder you may write to; resume; `upload_from()` API.
-2. **File operations** over the main connection: create folder (402), alias (403), move to trash (405), move (407), rename and
-   attributes (409-411), volume info (422/423), search and catalog (450-453). Status replies: success code 0.
+2. ~~File operations~~ **mostly done** (`create_folder`, `move`, `trash`, `rename`, `file_info`, `search_files`,
+   `examples/browse.py`). Left: verify rename, move and trash with an account that has those rights on a scratch folder;
+   see real search hits (needs a catalog with matches); create alias (403), volume info/set (422/423), catalog (450/451),
+   recursive folder download.
 3. **Accounts and classes** (502-515, 550/551) with `kdx.privileges`; read-only first (class list, account list).
 4. **Chat management**: create/edit/delete chats (200, 201, 217-220), private chats with keys, invites; **news group admin**
    (600-604) and the news message count / permissions fields.

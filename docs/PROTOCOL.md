@@ -355,3 +355,19 @@ upload (415-418), catalog/search (450-453), accounts and classes (502-515, 550),
 (217-220 create/edit), user info (152/153), history (180-183), process monitor, folder access (1100-1107), the
 view display (903 RGB555 run-length stream), tracker protocol (UDP registration and browse), DCC and voice. See the Rust
 project's `docs/protocol/messages/` for the layouts and `TODO.md` for the plan.
+
+## File operations (main connection)
+Encodings from the Rust project (`msg/path.rs`, `msg/file.rs`). A *delimited* path is like the list path but the root is
+`00 00`; a name list is encoded the same way. Types are decimal.
+
+| Type | Request | Reply | Live status |
+|---|---|---|---|
+| 402 | create folder: 19 zero bytes, `u8 access_len, u16 path_len, u8 name_len, u8 owner_len`, name, access, owner, parent path | success Status | **verified** (account); a second create gives 0x30073 |
+| 403 / 407 | alias / move: destination (delimited), source (delimited), names | success Status | not verified |
+| 405 | move to trash: folder (delimited), names | success Status | refused 0x10014 for the test account; success not verified |
+| 409 | info: item path | 410 `FileInfo` (or 422 for a volume) | **verified** |
+| 411 | rename: 40 zero bytes, `u32 1, u16 0, u16 path_len, u8 0, u8 name_len, u16 0`, path, new name | **never** | not verified (account lacked rights) |
+| 452 | search: 84 zero bytes, `u8 len`, 3 zero bytes, query (>= 3) | 453, empty payload if nothing | request verified; no hits seen, so the result entry layout is unverified |
+
+An upload folder (`[UL]`) can accept new items from users who cannot list, rename or delete its contents, so anything
+created there stays until an administrator removes it. An empty 401 or 453 payload means "no entries".

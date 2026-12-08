@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import struct
 
-from ._twofish import Twofish as _Twofish
+from ._backends import new_backend as _new_backend
 
 M32 = 0xFFFFFFFF
 BLOCK = 16
@@ -65,22 +65,26 @@ def password_key(password: bytes | str) -> bytes:
 
 
 class BlockCipher:
-    """Twofish-256 in ECB mode, the only mode KDX uses after the handshake."""
+    """Twofish-256 in ECB mode, the only mode KDX uses after the handshake.
 
-    def __init__(self, key: bytes):
+    ``backend`` is chosen automatically (libgcrypt, then numpy, then pure Python); see :mod:`kdx._backends`.
+    """
+
+    def __init__(self, key: bytes, backend: str | None = None):
         if len(key) != 32:
             raise ValueError("KDX keys are exactly 32 bytes")
-        self._tf = _Twofish(key)
+        self._impl = _new_backend(key, backend)
+        self.backend = self._impl.name
 
     def encrypt(self, data: bytes) -> bytes:
         if len(data) % BLOCK:
             raise ValueError("data must be a multiple of 16 bytes")
-        return b"".join(self._tf.encrypt(data[i:i + BLOCK]) for i in range(0, len(data), BLOCK))
+        return self._impl.encrypt(bytes(data))
 
     def decrypt(self, data: bytes) -> bytes:
         if len(data) % BLOCK:
             raise ValueError("data must be a multiple of 16 bytes")
-        return b"".join(self._tf.decrypt(data[i:i + BLOCK]) for i in range(0, len(data), BLOCK))
+        return self._impl.decrypt(bytes(data))
 
 
 def lcg_xor(data: bytes) -> bytes:

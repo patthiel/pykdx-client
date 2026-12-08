@@ -3,7 +3,7 @@
 Guidance for AI coding agents (and humans) working in this repository. Keep it short; details live in the docs.
 
 ## What this project is
-`pykdx-client` is a dependency-free, pure-Python implementation of the **Haxial KDX** client protocol, reverse engineered
+`pykdx-client` is a Python implementation of the **Haxial KDX** client protocol, reverse engineered
 for interoperability so people can build their own clients and UIs. Import name: `kdx`. Early development: the API will
 change. Verified live so far: handshake, login (account or guest), chat, chat list, user list, server info/logo/banner.
 
@@ -13,7 +13,8 @@ change. Verified live so far: handshake, login (account or guest), chat, chat li
 - `TODO.md` - open questions, marked **[VERIFY]** (modelled, unconfirmed), **[RESEARCH]** (unknown) and **[BLOCKER]**.
 
 ## Layout
-`src/kdx/`: `crypto.py` (key derivation, Twofish-ECB), `_twofish.py` (pure Python), `handshake.py`, `records.py`
+`src/kdx/`: `crypto.py` (key derivation, Twofish-ECB), `_twofish.py` (reference), `_backends.py` (fast ECB:
+libgcrypt, numpy or pure Python; force one with `KDX_TWOFISH`), `handshake.py`, `records.py`
 (framing), `messages.py` (typed bodies, `parse_event`), `image.py` (logo and icon bitmaps), `client.py` (asyncio
 `KDXClient`), `capture.py` (pcap decoder), `blob.py` (extracts the shared text blob from a client you own).
 Tests in `tests/`; examples in `examples/`.
@@ -24,7 +25,9 @@ pip install -e '.[dev]'
 pytest                                                                   # offline tests, no server or Haxial files needed
 KDX_CLIENT_EXE=... KDX_CAPTURE3=... KDX_PASSWORD=... pytest              # extra tests that need files you supply
 ```
-Tests must pass on Python 3.9+. Keep runtime dependencies at zero (stdlib only).
+Tests must pass on Python 3.9+. Dependencies are declared in `pyproject.toml` (not a requirements.txt); add one only
+when it clearly pays off (numpy is there for fast Twofish). Keep `_twofish.py` as the readable reference that every
+backend is tested against.
 
 ## Reference binaries (kept outside the repo)
 The Windows 1600 client, the Linux BETA5 client and the 1620 Linux **server** (`KDXServer.lexe`) are all useful to decompile.

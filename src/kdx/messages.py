@@ -46,6 +46,16 @@ T_YOUR_ADDRESS = 0x74       # S->C
 T_DOWNLOAD_REPLY = 0x19D    # S->C DownloadHeader
 T_DOWNLOAD_DATA = 0x19E     # S->C the data (one record, streamed), then an empty one
 T_DOWNLOAD = 0x19C          # C->S (transfer connection)
+T_CREATE_FOLDER = 402
+T_CREATE_ALIAS = 403
+T_MOVE_TO_TRASH = 405
+T_MOVE_ITEMS = 407
+T_GET_FILE_INFO = 409
+T_FILE_INFO = 410
+T_SET_FILE_INFO = 411
+T_VOLUME_INFO = 422
+T_FILE_SEARCH = 452
+T_FILE_SEARCH_RESULTS = 453
 T_CHAT_LEAVE = 0xCC         # C->S  [u32 chat_id]
 T_CHAT_LIST_REQUEST = 0xD6  # C->S  empty body
 T_CHAT_LIST = 0xD7          # S->C  reply to 0xd6
@@ -621,7 +631,12 @@ ERROR_NAMES = {
     0x1000A: "malformed field in request",
     0x1000C: "not found (chat, newsgroup, post)",
     0x10014: "permission denied (access class)",
+    0x30066: "file or folder not found",
     0x30068: "folder or file not found",
+    0x30073: "an item with that name already exists",
+    0x30076: "that name is reserved",
+    0x640001: "the server has no search catalog",
+    0x640003: "a large download is already running",
 }
 
 Status = ErrorReply   # the official name of record type 1
@@ -639,6 +654,199 @@ def pack_path(components) -> bytes:
     if any(len(c) > 255 or not c for c in comps):
         raise ValueError("bad path component")
     return struct.pack(">H", len(comps)) + b"".join(struct.pack(">HB", 0, len(c)) + c for c in comps)
+
+
+def pack_delimited_path(components) -> bytes:
+    """Like :func:`pack_path`, but the root is ``00 00``, so the field can be followed by others.  Also the encoding
+    of a *name list* (move, trash): ``[u16 count]`` then ``[u16 0][u8 len][name]`` per item."""
+    return pack_path(components) or b"\0\0"
+
+
+def _name_bytes(name) -> bytes:
+    raw = name.encode("utf-8") if isinstance(name, str) else bytes(name)
+    if len(raw) > 255:
+        raise ValueError("name too long")
+    return raw
+
+
+@dataclass
+class CreateFolder:
+    """C->S 402: ``[19 zero bytes][u8 access_len][u16 path_len][u8 name_len][u8 owner_len]`` then name, access tag,
+    owner and the parent path.  A tag such as ``DB`` or ``UL`` makes a drop box or upload folder and needs the
+    "Modify Folder Access" privilege.  Answered by a success Status.  Needs "Upload"."""
+    parent: tuple
+    name: str
+    access: str = ""
+    owner: str = ""
+
+    def pack(self) -> bytes:
+        name, access, owner, path = _name_bytes(self.name), _name_bytes(self.access), _name_bytes(self.owner), pack_path(self.parent)
+        if not name:
+            raise ValueError("a folder needs a name")
+        head = struct.pack(">19xBHBB", len(access), len(path), len(name), len(owner))
+        return head + name + access + owner + path
+
+
+@dataclass
+class MoveItems:
+    """C->S 407 (move) and 403 (create aliases): destination folder, source folder, then the names inside the source.
+    Answered by a success Status.  Needs "Move" (407) or "Create Aliases" (403)."""
+    destination: tuple
+    source: tuple
+    names: tuple
+
+    def pack(self) -> bytes:
+        if not self.names:
+            raise ValueError("nothing to move")
+        return pack_delimited_path(self.destination) + pack_delimited_path(self.source) + pack_delimited_path(self.names)
+
+
+@dataclass
+class MoveToTrash:
+    """C->S 405: a folder and the names inside it to put in the server's trash (this is "delete").  Needs "Delete"."""
+    folder: tuple
+    names: tuple
+
+    def pack(self) -> bytes:
+        if not self.names:
+            raise ValueError("nothing to trash")
+        return pack_delimited_path(self.folder) + pack_delimited_path(self.names)
+
+
+FILE_INFO_RENAME = 1
+
+
+@dataclass
+class RenameItem:
+    """C->S 411 "Set File/Folder Info" used to rename: ``[40 zero bytes][u32 flags=1][u16 0][u16 path_len][u8 0]
+    [u8 name_len][u16 0]`` path, new name.  The server **never replies**: list the folder to see the result.  Needs
+    "Rename"; without "Modify Folder Access" a folder must keep its ``[tag]`` suffix."""
+    path: tuple
+    new_name: str
+
+    def pack(self) -> bytes:
+        path, name = pack_path(self.path), _name_bytes(self.new_name)
+        if not path or not name:
+            raise ValueError("need an item path and a new name")
+        return struct.pack(">40xIHHBBH", FILE_INFO_RENAME, 0, len(path), 0, len(name), 0) + path + name
+
+
+@dataclass
+class FileInfo:
+    """S->C 410 (reply to 409, whose body is the item's path).  0x08 size, 0x10 created, 0x18 modified,
+    0x3d name_len, 0x3e kind_len, name and kind from 0x40, then unexplained bytes.  Layout from the Rust project;
+    409 needs "Rename" or "Set File/Folder Attributes"."""
+    name: bytes
+    kind: bytes
+    size: int
+    created: int
+    modified: int
+    rest: bytes = b""
+
+    @classmethod
+    def parse(cls, body: bytes) -> "FileInfo":
+        if len(body) < 0x40:
+            raise ValueError("short")
+        size, created, modified = struct.unpack_from(">QQQ", body, 0x08)
+        n, k = body[0x3D], body[0x3E]
+        if len(body) < 0x40 + n + k:
+            raise ValueError("short")
+        return cls(body[0x40:0x40 + n], body[0x40 + n:0x40 + n + k], size, created, modified, body[0x40 + n + k:])
+
+
+@dataclass
+class VolumeInfo:
+    """S->C 422: the answer to 409 when the path is a single volume name and the user may see all volumes."""
+    name: bytes
+    format: bytes
+    comments: bytes
+    total: int          # all ones if unknown
+    free: int
+    created: int
+    modified: int
+    item_count: int
+
+    @classmethod
+    def parse(cls, body: bytes) -> "VolumeInfo":
+        if len(body) < 0x54:
+            raise ValueError("short")
+        total, free, modified, created, count = struct.unpack_from(">QQQQI", body, 0)
+        n, f, c = body[0x4E], body[0x50], body[0x51]
+        if len(body) < 0x54 + n + f + c:
+            raise ValueError("short")
+        p = 0x54
+        return cls(body[p:p + n], body[p + n:p + n + f], body[p + n + f:p + n + f + c], total, free, created, modified, count)
+
+
+@dataclass
+class FileSearch:
+    """C->S 452: ``[84 zero bytes][u8 query_len][3 zero bytes][query]``; at least 3 bytes.  The server needs a
+    catalog (generated by an administrator); without one it answers Status 0x640001."""
+    query: str
+
+    def pack(self) -> bytes:
+        q = _name_bytes(self.query)
+        if len(q) < 3:
+            raise ValueError("search needs at least 3 bytes")
+        return struct.pack(">84xB3x", len(q)) + q
+
+
+@dataclass
+class SearchHit:
+    path: tuple          # full path, root first
+    size: int
+    created: int
+    modified: int
+    flags: int
+
+    @property
+    def is_folder(self) -> bool:
+        return bool(self.flags & FILE_FOLDER)
+
+
+def parse_path(data: bytes) -> tuple:
+    """Decode an encoded path (as built by :func:`pack_path`) into its names."""
+    if not data:
+        return ()
+    count, p, out = struct.unpack_from(">H", data)[0], 2, []
+    for _ in range(count):
+        if len(data) < p + 3:
+            raise ValueError("truncated path")
+        n = data[p + 2]
+        if len(data) < p + 3 + n:
+            raise ValueError("truncated path")
+        out.append(data[p + 3:p + 3 + n])
+        p += 3 + n
+    return tuple(out)
+
+
+@dataclass
+class SearchResults:
+    """S->C 453: ``[u32 count]`` then entries with a 0x38-byte header (u64 size, created, modified, u32 path_len @0x18,
+    u32 attributes @0x20, name_len @0x36), name, path; padded to 4.  Layout from the Rust project."""
+    hits: list
+
+    @classmethod
+    def parse(cls, body: bytes) -> "SearchResults":
+        if not body:
+            return cls([])                       # nothing found: the server sends an empty payload
+        if len(body) < 4:
+            raise ValueError("short")
+        count, p, out = struct.unpack_from(">I", body)[0], 4, []
+        if count > 1000:
+            raise ValueError("implausible result count")
+        for _ in range(count):
+            if len(body) - p < 0x38:
+                raise ValueError("truncated results")
+            size, created, modified, path_len = struct.unpack_from(">QQQI", body, p)
+            flags = struct.unpack_from(">I", body, p + 0x20)[0]
+            name_len = body[p + 0x36]
+            start = p + 0x38 + name_len
+            if len(body) < start + path_len:
+                raise ValueError("truncated results")
+            out.append(SearchHit(parse_path(body[start:start + path_len]), size, created, modified, flags))
+            p += (0x38 + name_len + path_len + 3) & ~3
+        return cls(out)
 
 
 @dataclass
@@ -690,6 +898,8 @@ class FileList:
 
     @classmethod
     def parse(cls, body: bytes) -> "FileList":
+        if not body:
+            return cls([])                       # an empty payload is an empty (or unreadable) folder
         if len(body) < 4:
             raise ValueError("short")
         n = struct.unpack_from(">I", body)[0]
@@ -1042,6 +1252,12 @@ def parse_event(type_: int, body: bytes, *, is_reply: bool = False, seq: int = 0
             return ServerLogo.parse(body)
         if type_ == T_SERVER_BANNER:
             return ServerBanner.parse(body)
+        if type_ == T_FILE_INFO:
+            return FileInfo.parse(body)
+        if type_ == T_VOLUME_INFO:
+            return VolumeInfo.parse(body)
+        if type_ == T_FILE_SEARCH_RESULTS:
+            return SearchResults.parse(body)
         if type_ == T_DOWNLOAD_REPLY:
             return DownloadHeader.parse(body)
         if type_ == T_USER_STATE_CHANGED:

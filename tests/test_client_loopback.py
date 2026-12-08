@@ -104,7 +104,7 @@ def test_download_stream_and_resume(tmp_path):
                     off = struct.unpack(">Q", rec.body[:8])[0] & ~0xFFF      # the server aligns down to 4096
                     hdr = m.DownloadHeader(len(data), 0, 1, 1, b"f.bin", b"archive/zip")
                     writer.write(rw.pack(m.T_DOWNLOAD_REPLY, hdr.pack(), reply_to=rec.seq)[1])
-                    body = data[off:]
+                    body = data[off:] if off < len(data) else b""
                     head = scramble_header(Header(m.T_DOWNLOAD_DATA, 0x10000, rec.seq, len(body)))
                     writer.write(hs.cipher.encrypt(head + body + bytes(-len(body) % 16)))
                     writer.write(rw.pack(m.T_DOWNLOAD_DATA, b"", reply_to=rec.seq)[1])
@@ -131,6 +131,11 @@ def test_download_stream_and_resume(tmp_path):
         seen = []
         size = await main.download_to(("a", "f.bin"), str(out), progress=lambda d, t: seen.append(d))
         assert size == len(data) and out.read_bytes() == data and seen[-1] == len(data)
+        first = main._transfer
+        _, nothing = await main.download(("a", "f.bin"), offset=len(data) + 5000)   # nothing left: two empty records
+        assert nothing == b""
+        _, again = await main.download(("a", "f.bin"))
+        assert again == data and main._transfer is first                            # one connection, reused cleanly
         await main.close()
         server.close()
 

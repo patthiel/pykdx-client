@@ -127,3 +127,44 @@ def test_blob_table_length_and_checksum():
     assert b.extract_from_binary(b"junk" + marker + b"\0" * 400)[: len(b.MARKER)] == b.MARKER
     assert len(b.extract_from_binary(b"junk" + marker + b"\0" * 400)) == min(b.TABLE_LEN, len(marker) + 400)
     assert b.is_complete(b"x" * 1739) is False
+
+
+def test_file_operation_encodings():
+    assert m.pack_delimited_path([]) == b"\0\0" and m.pack_delimited_path(["a"]) == m.pack_path(["a"])
+    cf = m.CreateFolder(("Up",), "new", "DB", "me").pack()
+    path = m.pack_path(["Up"])
+    assert cf[:19] == bytes(19) and cf[0x13] == 2 and struct.unpack_from(">H", cf, 0x14)[0] == len(path)
+    assert (cf[0x16], cf[0x17]) == (3, 2) and cf[0x18:] == b"new" b"DB" b"me" + path
+    mv = m.MoveItems((), ("src",), ("f",)).pack()
+    assert mv == b"\0\0" + m.pack_path(["src"]) + m.pack_path(["f"])
+    assert m.MoveToTrash(("d",), ("a", "b")).pack() == m.pack_path(["d"]) + m.pack_path(["a", "b"])
+    rn = m.RenameItem(("d", "old"), "new").pack()
+    p = m.pack_path(["d", "old"])
+    assert struct.unpack_from(">I", rn, 0x28)[0] == 1 and struct.unpack_from(">H", rn, 0x2E)[0] == len(p)
+    assert rn[0x31] == 3 and rn[0x34:] == p + b"new"
+    q = m.FileSearch("abc").pack()
+    assert len(q) == 0x58 + 3 and q[0x54] == 3 and q[0x58:] == b"abc"
+    for bad in (lambda: m.FileSearch("ab").pack(), lambda: m.MoveToTrash((), ()).pack(), lambda: m.CreateFolder((), "").pack()):
+        with pytest.raises(ValueError):
+            bad()
+
+
+def test_file_info_and_search_replies():
+    head = bytearray(0x40)
+    struct.pack_into(">QQQ", head, 8, 1234, 5, 6)
+    head[0x3D], head[0x3E] = 3, 6
+    info = m.parse_event(m.T_FILE_INFO, bytes(head) + b"dirfolderXY")
+    assert (info.name, info.kind, info.size, info.modified, info.rest) == (b"dir", b"folder", 1234, 6, b"XY")
+    path = m.pack_path(["a", "b.txt"])
+    entry = bytearray(0x38)
+    struct.pack_into(">QQQI", entry, 0, 9, 1, 2, len(path))
+    struct.pack_into(">I", entry, 0x20, 1)
+    body = bytes(entry) + path
+    body += bytes(-len(body) % 4)
+    res = m.parse_event(m.T_FILE_SEARCH_RESULTS, struct.pack(">I", 2) + body + body)
+    assert [h.path for h in res.hits] == [(b"a", b"b.txt")] * 2 and res.hits[0].size == 9 and not res.hits[0].is_folder
+
+
+def test_empty_payload_means_no_entries():
+    assert m.parse_event(m.T_FILE_LIST, b"").entries == []
+    assert m.parse_event(m.T_FILE_SEARCH_RESULTS, b"").hits == []

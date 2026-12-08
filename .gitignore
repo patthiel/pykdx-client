@@ -11,4 +11,6 @@ src/kdx/_story.py
 *.pcap
 profile.bin
 .DS_Store
+.env
+.venv
 

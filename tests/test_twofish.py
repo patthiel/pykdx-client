@@ -40,3 +40,32 @@ def test_matches_c_twofish_package_if_installed():
             pt = bytes(rnd.getrandbits(8) for _ in range(16))
             assert a.encrypt(pt) == b.encrypt(pt)
             assert a.decrypt(pt) == b.decrypt(pt)
+
+
+def test_all_backends_agree():
+    """Every backend that can be loaded must match the reference implementation block for block."""
+    import os
+
+    import pytest
+    from kdx._backends import BACKENDS
+    from kdx._twofish import Twofish
+
+    tested = []
+    for round_ in range(3):
+        key = os.urandom(32)
+        data = os.urandom(16 * (1, 7, 5000)[round_])       # 5000 blocks crosses the numpy slice size
+        ref = Twofish(key)
+        enc = b"".join(ref.encrypt(data[i:i + 16]) for i in range(0, len(data), 16))
+        for name, factory in BACKENDS.items():
+            try:
+                impl = factory(key)
+            except Exception:
+                continue                                    # that backend is not installed here
+            assert impl.encrypt(data) == enc, name
+            assert impl.decrypt(enc) == data, name
+            assert impl.decrypt(b"") == b"", name
+            tested.append(name)
+    assert "python" in tested
+    with pytest.raises(KeyError):
+        from kdx._backends import new_backend
+        new_backend(os.urandom(32), "nonsense")

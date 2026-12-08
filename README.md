@@ -1,6 +1,6 @@
 # pykdx-client
 
-A pure-Python (no dependencies) implementation of the **Haxial KDX** client protocol, reverse engineered so that modern clients
+A Python implementation of the **Haxial KDX** client protocol, reverse engineered so that modern clients
 and UIs can be built on top of it. Work in progress: handshake, encryption, record framing and basic chat are implemented and
 verified against real traffic; login works against a real server (guest or account). See [`docs/PROGRESS.md`](docs/PROGRESS.md) for where things stand, [`TODO.md`](TODO.md), [`docs/PROTOCOL.md`](docs/PROTOCOL.md) and [`docs/CRYPTO.md`](docs/CRYPTO.md) (how the encryption was worked out).
 
@@ -39,10 +39,26 @@ The handshake needs a shared text that this repository cannot contain (see `TODO
 `blob=kdx.blob.extract_from_file("KDXClient.exe")` from a client you own. Private forks may bundle it, in which case
 `blob` can be omitted.
 
+Browse a server and fetch files, as a guest or with an account: `python examples/browse.py HOST [--user NAME]`
+(`ls`, `cd`, `get`, `info`, `search`, and the write commands where your account allows them; `help` lists them).
+
 Download a file: `await c.download_to(("Folder", "file.zip"), "file.zip")` after `login()` (see `examples/download.py`).
 
 Layers (use whichever you need): `kdx.crypto` (password key, Twofish-ECB) -> `kdx.handshake` -> `kdx.records` (framing) ->
 `kdx.messages` (typed bodies) -> `kdx.client.KDXClient` (asyncio). `python -m kdx.capture` decodes pcaps (needs `tshark`).
+
+## Speed
+
+File data is encrypted with Twofish, so download speed depends on the cipher backend, picked automatically:
+
+| Backend | Rough speed (Apple Silicon) | Where it comes from |
+|---|---|---|
+| libgcrypt | ~270 MB/s | system library: preinstalled on most Linux; `brew install libgcrypt` on macOS |
+| numpy | ~27 MB/s | installed with this package, works everywhere |
+| pure Python | ~1 MB/s | fallback if numpy is unavailable |
+
+With either of the first two the network is the limit. `KDX_TWOFISH=gcrypt|numpy|python` forces one;
+`kdx.crypto.BlockCipher(key).backend` tells you which is in use.
 
 ## Development: getting started
 

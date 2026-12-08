@@ -7,7 +7,9 @@ name = "pykdx-client"
 version = "0.1.0"
 description = "Python implementation of the Haxial KDX client protocol (reverse engineered, work in progress)"
 requires-python = ">=3.9"
-dependencies = []
+# numpy gives fast Twofish (file transfers are decrypted in the client) with prebuilt wheels on every platform.
+# A system libgcrypt, if present, is used first and is faster still (nothing to install on most Linux).
+dependencies = ["numpy>=1.22"]
 readme = "README.md"
 license = {text = "MIT"}
 

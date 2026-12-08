@@ -69,6 +69,8 @@ class KDXClient:
         self.user_id: int | None = None
         self.login_reply: m.LoginReply | None = None
         self.server_info: m.ServerInfo | None = None
+        self._transfer: "KDXClient | None" = None
+        self._transfer_lock = asyncio.Lock()
 
     # -- lifecycle ------------------------------------------------------
     async def __aenter__(self) -> "KDXClient":
@@ -115,6 +117,9 @@ class KDXClient:
         self._task = asyncio.create_task(self._read_loop())
 
     async def close(self) -> None:
+        if self._transfer is not None:
+            t, self._transfer = self._transfer, None
+            await t.close()
         if self._task:
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -128,7 +133,7 @@ class KDXClient:
     async def _read_loop(self) -> None:
         try:
             while True:
-                data = await self._reader.read(65536)
+                data = await self._reader.read(262144)
                 if not data:
                     break
                 for rec in self._rec_reader.feed(data):
@@ -260,7 +265,7 @@ class KDXClient:
         seq, wire = self._rec_writer.pack(m.T_DOWNLOAD, m.DownloadRequest(tuple(path), offset=offset).pack())
         self._writer.write(wire)
         await self._writer.drain()
-        header = None
+        header, records_done = None, 0
         while True:
             ev = await self.next_event(self._timeout)
             if isinstance(ev, m.ErrorReply) and not ev.ok:
@@ -272,21 +277,39 @@ class KDXClient:
             if isinstance(ev, Chunk) and ev.type == m.T_DOWNLOAD_DATA:
                 if header is None:
                     raise KDXError("data before the download header")
-                if header.start is None:
-                    header.start = header.size - ev.header.length   # the server rounded the offset down
-                if ev.data:
-                    yield ev.data
-                if ev.last and ev.header.length == 0:
-                    return            # the data record is followed by an empty one that marks the end
-                continue
+                if records_done == 0:                     # the data fork
+                    if header.start is None:
+                        header.start = header.size - ev.header.length   # the server rounded the offset down
+                    if ev.data:
+                        yield ev.data
+                if ev.last:
+                    records_done += 1
+                    if records_done == 2:                 # one record per fork; the resource fork is discarded
+                        return
             # anything else on a transfer connection is ignored
 
+    @contextlib.asynccontextmanager
+    async def _transfer_connection(self):
+        """The shared transfer connection (one transfer at a time).  It is dropped after any failure or abandoned
+        download, because unread data would corrupt the next one."""
+        async with self._transfer_lock:
+            t = self._transfer
+            if t is None or t._task is None or t._task.done():
+                t = self._transfer = await self.open_transfer()
+            ok = False
+            try:
+                yield t
+                ok = True
+            finally:
+                if not ok:
+                    self._transfer = None
+                    await t.close()
+
     async def download(self, path, offset: int = 0):
-        """Download a file (or the tail of it) and return ``(header, data)``.  Opens its own transfer connection.
+        """Download a file (or the tail of it) and return ``(header, data)``.
 
         For big files prefer :meth:`download_to`, which does not hold the file in memory."""
-        t = await self.open_transfer()
-        try:
+        async with self._transfer_connection() as t:
             header, parts = None, []
             async for item in t.download_stream(path, offset):
                 if isinstance(item, m.DownloadHeader):
@@ -294,8 +317,6 @@ class KDXClient:
                 else:
                     parts.append(item)
             return header, b"".join(parts)
-        finally:
-            await t.close()
 
     async def download_to(self, path, local_path, resume: bool = True, progress=None) -> int:
         """Download into *local_path*, resuming a partial file when *resume* is true.  Returns the file size.
@@ -303,34 +324,51 @@ class KDXClient:
         *progress* is an optional callable ``progress(bytes_done, total)``."""
         import os
         have = os.path.getsize(local_path) if resume and os.path.exists(local_path) else 0
-        t = await self.open_transfer()
-        try:
-            header, done = None, 0
-            f = None
+        async with self._transfer_connection() as t:
+            header, done, f = None, 0, None
             try:
                 async for item in t.download_stream(path, have):
                     if isinstance(item, m.DownloadHeader):
                         header = item
                         continue
                     if f is None:
-                        start = header.start
                         f = open(local_path, "r+b" if os.path.exists(local_path) else "wb")
-                        f.seek(start)
-                        done = start
+                        f.seek(header.start)
+                        done = header.start
                     f.write(item)
                     done += len(item)
                     if progress:
                         progress(done, header.size)
-                if f is None and header is not None:           # empty file, or nothing left to fetch
+                if f is None:                              # empty file, or nothing left to fetch
                     open(local_path, "ab").close()
-                if f is not None:
+                else:
                     f.truncate(header.size)
             finally:
                 if f is not None:
                     f.close()
-            return header.size if header else 0
-        finally:
-            await t.close()
+            return header.size
+
+    # -- file operations (the writes need the matching privilege; they raise RequestError otherwise) --------
+    async def create_folder(self, parent, name: str, access: str = "", owner: str = ""):
+        return await self.request(m.T_CREATE_FOLDER, m.CreateFolder(tuple(parent), name, access, owner).pack())
+
+    async def move(self, destination, source, names):
+        return await self.request(m.T_MOVE_ITEMS, m.MoveItems(tuple(destination), tuple(source), tuple(names)).pack())
+
+    async def trash(self, folder, names):
+        """Move items into the server's trash (KDX's delete)."""
+        return await self.request(m.T_MOVE_TO_TRASH, m.MoveToTrash(tuple(folder), tuple(names)).pack())
+
+    async def rename(self, path, new_name: str) -> None:
+        """Rename a file or folder.  The server never answers; list the folder to confirm."""
+        await self._send(m.T_SET_FILE_INFO, m.RenameItem(tuple(path), new_name).pack())
+
+    async def file_info(self, path):
+        """:class:`kdx.messages.FileInfo` (or ``VolumeInfo`` for a volume)."""
+        return await self.request(m.T_GET_FILE_INFO, m.pack_path(path))
+
+    async def search_files(self, query: str) -> m.SearchResults:
+        return await self.request(m.T_FILE_SEARCH, m.FileSearch(query).pack())
 
     async def list_files(self, path=()) -> m.FileList:
         """List a folder of the server's file area; *path* is a sequence of folder names (empty = root)."""
