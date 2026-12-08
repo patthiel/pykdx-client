@@ -87,7 +87,7 @@ ACTION_FLAG = 0x10000
 
 
 def _text(b: bytes) -> str:
-    return b.decode("latin-1")
+    return b.decode("utf-8", errors="replace")      # UTF-8 since version 1.2
 
 
 @dataclass
@@ -241,6 +241,7 @@ class UserUpdate:
     """S->C 0x66 (update) or 0x67 (joined): a single :class:`UserEntry`."""
     type: int
     user: UserEntry
+    previous: "UserEntry | None" = field(default=None, compare=False)   # the roster entry before this change
 
     @classmethod
     def parse(cls, type_: int, body: bytes) -> "UserUpdate":
@@ -253,6 +254,7 @@ class UserLeft:
     (no "left" line in chat); anything else prints one."""
     user_id: int
     reason: int
+    user: "UserEntry | None" = field(default=None, compare=False)       # who left, from the client's roster
 
     @classmethod
     def parse(cls, body: bytes) -> "UserLeft":
@@ -1097,13 +1099,15 @@ class SetState:
 
 @dataclass
 class UserStateChanged:
-    """S->C 0x6f: ``[u32 user_id][u32 state]``."""
+    """S->C 0x6f: ``[u32 user_id][u8 state][3 ignored bytes]``."""
     user_id: int
     state: int
 
     @classmethod
     def parse(cls, body: bytes) -> "UserStateChanged":
-        return cls(*struct.unpack(">II", body[:8]))
+        if len(body) < 5:
+            raise ValueError("short")
+        return cls(*struct.unpack(">IB", body[:5]))
 
 
 @dataclass

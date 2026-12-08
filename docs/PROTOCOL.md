@@ -288,7 +288,7 @@ API: `KDXClient.download(path, offset)`, `download_to(path, local, resume=True, 
 | Type | Layout |
 |---|---|
 | 0x6c C->S | Ping, empty; the server answers 0x6d (Pong) |
-| 0x6e C->S | set status icon: first byte = new state (`UserEntry.state`); server pushes 0x6f `u32 user_id, u32 state` |
+| 0x6e C->S | set status icon: first byte = new state (`UserEntry.state`); server pushes 0x6f `u32 user_id, u8 state, 3 bytes` (verified live; 1 = away, 0 = back) |
 | 0x73 C->S | Get My Address, empty; reply 0x74 = length-prefixed address string |
 | 0x71 C->S | needs access bit 0x04 at +0x4b: reply 0x72 = 0x30-byte header (start time, now, uptime seconds, ...) + a length-prefixed string |
 | 0x96-0x9b | Disconnect User (admin) / Disconnect Message; Get User Info / User Info; Send / Receive Broadcast |
@@ -371,3 +371,8 @@ Encodings from the Rust project (`msg/path.rs`, `msg/file.rs`). A *delimited* pa
 
 An upload folder (`[UL]`) can accept new items from users who cannot list, rename or delete its contents, so anything
 created there stays until an administrator removes it. An empty 401 or 453 payload means "no entries".
+
+## Roster (verified live with two clients)
+`KDXClient.users` is built from 101 (user list) and kept current from 102/103 (changed/joined), 104 (left) and 111 (status);
+`KDXClient.chat_members` from the 203 join reply and 205/206. `room(chat_id)` lists the entries in a joined chat. Connect,
+join chat, message, action, away and disconnect were all observed from a second client.

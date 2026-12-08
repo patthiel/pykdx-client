@@ -92,7 +92,7 @@ def test_topic_changed_and_post_notices():
 
 def test_user_actions_and_transfer_request():
     assert m.SetState(3).pack() == b"\x03\0\0\0"
-    assert m.parse_event(m.T_USER_STATE_CHANGED, struct.pack(">II", 5, 3)) == m.UserStateChanged(5, 3)
+    assert m.parse_event(m.T_USER_STATE_CHANGED, struct.pack(">IB3x", 5, 3)) == m.UserStateChanged(5, 3)
     assert m.parse_event(m.T_YOUR_ADDRESS, b"\x0a10.0.0.1:1").address == b"10.0.0.1:1"
     req = m.DownloadRequest(("A", "b.txt")).pack()
     assert req[:0x18].hex() == "0000000000000000" "ffffffffffffffff" "00000000" "0000" "00" "00"

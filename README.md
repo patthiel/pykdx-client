@@ -42,6 +42,9 @@ The handshake needs a shared text that this repository cannot contain (see `TODO
 Browse a server and fetch files, as a guest or with an account: `python examples/browse.py HOST [--user NAME]`
 (`ls`, `cd`, `get`, `info`, `search`, and the write commands where your account allows them; `help` lists them).
 
+Who is online: `client.users` (everyone) and `client.room(1)` (a chat you joined) stay current;
+`python examples/chat_cli.py HOST [NICK]` is a small chat client with `/who` and `/users`.
+
 Download a file: `await c.download_to(("Folder", "file.zip"), "file.zip")` after `login()` (see `examples/download.py`).
 
 Layers (use whichever you need): `kdx.crypto` (password key, Twofish-ECB) -> `kdx.handshake` -> `kdx.records` (framing) ->

@@ -69,6 +69,10 @@ class KDXClient:
         self.user_id: int | None = None
         self.login_reply: m.LoginReply | None = None
         self.server_info: m.ServerInfo | None = None
+        #: everyone on the server, by user id; kept current from the server's pushes
+        self.users: "dict[int, m.UserEntry]" = {}
+        #: ids of the users in each chat we have joined
+        self.chat_members: "dict[int, set[int]]" = {}
         self._transfer: "KDXClient | None" = None
         self._transfer_lock = asyncio.Lock()
 
@@ -144,6 +148,7 @@ class KDXClient:
                     if isinstance(ev, m.ServerInfo):
                         self.server_info = ev
                         self.user_id = ev.user_id
+                    self._track(ev)
                     fut = self._pending.pop(rec.seq, None) if rec.header.is_reply else None
                     if fut and not fut.done():
                         fut.set_result(ev)
@@ -153,6 +158,41 @@ class KDXClient:
             self._queue.put_nowait(exc)
         finally:
             self._queue.put_nowait(None)  # EOF sentinel
+
+    def _track(self, ev) -> None:
+        """Apply a server message to :attr:`users` and :attr:`chat_members` (before the event is delivered)."""
+        if isinstance(ev, m.LoginReply):
+            self.users = {u.user_id: u for u in ev.users}
+        elif isinstance(ev, m.UserUpdate):
+            old = self.users.get(ev.user.user_id)
+            if old is not None and not ev.user.icon:      # an update without an icon keeps the current one
+                ev.user.icon = old.icon
+            ev.previous = old
+            self.users[ev.user.user_id] = ev.user
+        elif isinstance(ev, m.UserLeft):
+            ev.user = self.users.pop(ev.user_id, None)
+            for members in self.chat_members.values():
+                members.discard(ev.user_id)
+        elif isinstance(ev, m.UserStateChanged):
+            if ev.user_id in self.users:
+                self.users[ev.user_id].state = ev.state
+        elif isinstance(ev, m.ChatJoinReply):
+            self.chat_members[ev.chat_id] = set(ev.user_ids)
+        elif isinstance(ev, m.ChatUserJoined):
+            self.chat_members.setdefault(ev.chat_id, set()).add(ev.user_id)
+        elif isinstance(ev, m.ChatUserLeft):
+            self.chat_members.get(ev.chat_id, set()).discard(ev.user_id)
+        elif isinstance(ev, m.ChatDeleted):
+            self.chat_members.pop(ev.chat_id, None)
+
+    def nickname(self, user_id: int) -> str:
+        """The nick of a user on the server, or ``#<id>`` if unknown."""
+        user = self.users.get(user_id)
+        return user.nickname if user else f"#{user_id:x}"
+
+    def room(self, chat_id: int = 1) -> "list[m.UserEntry]":
+        """The users in a chat we have joined."""
+        return [self.users[i] for i in sorted(self.chat_members.get(chat_id, ())) if i in self.users]
 
     async def _send(self, type_: int, body: bytes) -> int:
         seq, wire = self._rec_writer.pack(type_, body)
@@ -404,6 +444,7 @@ class KDXClient:
         return await self.request(m.T_CHAT_LIST_REQUEST, b"")
 
     async def leave_chat(self, chat_id: int) -> None:
+        self.chat_members.pop(chat_id, None)
         await self._send(m.T_CHAT_LEAVE, m.ChatLeave(chat_id).pack())
 
     async def send_chat(self, chat_id: int, text: str) -> None:

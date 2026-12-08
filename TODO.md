@@ -13,7 +13,7 @@ The Rust project's `docs/protocol/messages/` gives the layouts for almost everyt
 3. **Accounts and classes** (502-515, 550/551) with `kdx.privileges`; read-only first (class list, account list).
 4. **Chat management**: create/edit/delete chats (200, 201, 217-220), private chats with keys, invites; **news group admin**
    (600-604) and the news message count / permissions fields.
-5. **Roster and events**: keep a user list in `KDXClient` from 101-104 and 111, expose chat/news pushes as async iterators,
+5. ~~Roster~~ **done** (`client.users`, `client.room()`). **Events**: expose chat/news pushes as async iterators,
    reconnect with backoff; remember that Ping does not keep a connection alive (see PROTOCOL.md).
 6. **Server history, user info, connection and process monitors** (150-155, 140-143, 180-183, 800-804) for admin tools.
 7. **View display** (900-905, RGB555 run-length stream), **tracker** (UDP registration + browse, 700-721), **DCC and voice**
@@ -43,7 +43,7 @@ the 0x64 body is a *user entry* (28-byte header + icon + nick + status text), an
 ## Step 2 - Decode server data   **[RESEARCH]**
 - [x] 0x69 (131 B) = server info (name, tagline, host:port, version 1620 here): `ServerInfo`. Unknown: first 32 bytes, two u32s.
 - [x] 0x6a = server logo (indexed bitmap, not JPEG), 0x6b = welcome text; neither is acknowledged (`kdx.image`, `ServerLogo`, `ServerBanner`).
-- [x] User list: 0x65 (list), 0x66 (update), 0x67 (join), 0x68 (leave) - see `UserEntry`, `UserUpdate`, `UserLeft`. Still to do: track them in `KDXClient` and expose a roster.
+- [x] User list: 0x65 (list), 0x66 (update), 0x67 (join), 0x68 (leave) - see `UserEntry`, `UserUpdate`, `UserLeft`. `KDXClient` keeps a live roster.
 - [x] Chat join reply, user joined/left a room, chat/emote flag (0xcb/0xcd/0xce/0xcf/0xd0).
 - [x] Chat list (0xd6/0xd7, live-verified), deleted chat (0xdd), `KDXClient.list_chats()` / `leave_chat()`.
 - [x] 0xd1/0xd2/0xd3/0xd4 layouts confirmed from the server's code (not live-tested: they change state or need a second user).
