@@ -26,6 +26,7 @@ import contextlib
 import struct
 from typing import AsyncIterator, Callable
 
+from . import blob as _blob
 from . import messages as m
 from .crypto import password_key_words
 from .handshake import BlobOffsetError, AUTH_LEN, ROLE_CLIENT, Handshake, Hello
@@ -48,12 +49,12 @@ class RequestError(KDXError):
 
 class KDXClient:
     def __init__(self, host: str, port: int = DEFAULT_PORT, *, account: "str | bytes", password: str,
-                 blob: bytes, profile: "m.UserEntry | bytes | None" = None, nick: str | None = None, timeout: float = 15.0,
+                 blob: bytes | None = None, profile: "m.UserEntry | bytes | None" = None, nick: str | None = None, timeout: float = 15.0,
                  key_words: tuple | None = None, stream_types=()):
         self.host, self.port, self.account = host, port, account
         self._key_words = key_words if key_words is not None else password_key_words(password)
         self._stream_types = tuple(stream_types)
-        self._blob = blob
+        self._blob = _blob.resolve(blob)
         self._profile = profile
         self._nick = nick
         self._timeout = timeout
@@ -137,6 +138,7 @@ class KDXClient:
                     ev = m.parse_event(rec.type, rec.body, is_reply=rec.header.is_reply, seq=rec.seq)
                     if isinstance(ev, m.ServerInfo):
                         self.server_info = ev
+                        self.user_id = ev.user_id
                     fut = self._pending.pop(rec.seq, None) if rec.header.is_reply else None
                     if fut and not fut.done():
                         fut.set_result(ev)
@@ -161,7 +163,7 @@ class KDXClient:
         self._writer.write(wire)
         await self._writer.drain()
         reply = await asyncio.wait_for(fut, self._timeout)
-        if isinstance(reply, m.ErrorReply):
+        if isinstance(reply, m.ErrorReply) and not reply.ok:
             raise RequestError(reply)
         return reply
 
@@ -209,7 +211,9 @@ class KDXClient:
         reply = await self.wait_for(lambda e: isinstance(e, m.LoginReply))
         nick = (self._profile.nick if isinstance(self._profile, m.UserEntry) else None)
         me = next((u for u in reversed(reply.users) if u.nick == nick), None) if nick else None
-        self.login_reply, self.user_id = reply, (me or reply.users[-1]).user_id
+        self.login_reply = reply
+        if self.server_info is None:         # the server-info record carries our real id; use it once it arrives
+            self.user_id = (me or reply.users[-1]).user_id
         return reply
 
     async def join_chat(self, chat_id: int = 1) -> m.ChatJoinReply:
@@ -259,7 +263,7 @@ class KDXClient:
         header = None
         while True:
             ev = await self.next_event(self._timeout)
-            if isinstance(ev, m.ErrorReply):
+            if isinstance(ev, m.ErrorReply) and not ev.ok:
                 raise RequestError(ev)
             if isinstance(ev, m.DownloadHeader):
                 header = ev

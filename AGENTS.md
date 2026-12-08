@@ -31,6 +31,11 @@ The Windows 1600 client, the Linux BETA5 client and the 1620 Linux **server** (`
 The server is the best source for message layouts and names (`kdx.names`). Never commit any of them.
 
 ## Hard rules
+- **The private story module**: `src/kdx/_story.py` (the shared handshake text) exists only in the maintainer's private,
+  local-only branch `story`, with the rights holder's permission for private hobby use. It is gitignored on every other
+  branch. **Never commit it to, merge `story` into, or push it from a published branch.** Do not print or quote its
+  contents in issues, docs, tests or commit messages; do not build or upload a package from a tree that contains it.
+  If `kdx/_story.py` is absent, clients need `blob=kdx.blob.extract_from_file(...)` as before.
 - **Never commit Haxial files**: client binaries (`.exe`, `.lexe`), the extracted story blob (`story.bin`), or packet
   captures (`.pcap`) - they are copyrighted or may contain credentials. `.gitignore` covers them; do not work around it.
 - **No credentials or private hosts** in code, tests, docs or commit messages. Capture-based tests read the password from

@@ -4,6 +4,10 @@ A pure-Python (no dependencies) implementation of the **Haxial KDX** client prot
 and UIs can be built on top of it. Work in progress: handshake, encryption, record framing and basic chat are implemented and
 verified against real traffic; login works against a real server (guest or account). See [`docs/PROGRESS.md`](docs/PROGRESS.md) for where things stand, [`TODO.md`](TODO.md), [`docs/PROTOCOL.md`](docs/PROTOCOL.md) and [`docs/CRYPTO.md`](docs/CRYPTO.md) (how the encryption was worked out).
 
+> Another implementation exists: [scottanderson/kdx](https://github.com/scottanderson/kdx) (Rust client, tracker and detailed
+> protocol docs; MIT/Apache-2.0). The two projects were done independently and cross-checked; the Rust docs are the best
+> reference for the parts of the protocol we have not implemented yet.
+
 > Not affiliated with Haxial Software. Written for interoperability. This repository does **not** contain any Haxial binary or
 > Haxial text: the protocol's shared "story" blob must be extracted from a client you own.
 
@@ -30,6 +34,10 @@ async def main():
 
 asyncio.run(main())
 ```
+
+The handshake needs a shared text that this repository cannot contain (see `TODO.md`); by default pass
+`blob=kdx.blob.extract_from_file("KDXClient.exe")` from a client you own. Private forks may bundle it, in which case
+`blob` can be omitted.
 
 Download a file: `await c.download_to(("Folder", "file.zip"), "file.zip")` after `login()` (see `examples/download.py`).
 

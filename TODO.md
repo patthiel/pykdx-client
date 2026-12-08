@@ -4,20 +4,23 @@ Legend: **[BLOCKER]** stops a useful client · **[VERIFY]** modelled but not con
 Evidence so far: 3 captures of a KDX 1600 client, live read-only checks against one 1620 server, and the 1620 Linux server binary. See `docs/PROGRESS.md`.
 
 ## Next (suggested order)
-1. ~~Downloads end to end~~ **done** (`download`, `download_to` with resume, streaming of big records). Left: test a
-   multi-megabyte file end to end (only the last 100 KiB of a 10 MB file was fetched), the resource fork, what flag 1 /
-   access bit 0x40 mean, the unknown u32 = 1 at offset 0x30 of the header, queueing and speed limits (0x1a3).
-2. **Uploads** (0x19f..0x1a2, queue and resume) - read the server handler `FUN_08051750`.
-3. **Handshake quirk**: find why the server asks for blob offsets beyond the text (see `docs/PROGRESS.md`); the client
-   currently retries. Look at the callers that pass the story pointer and length to `FUN_0808529c` (0x08052c8a).
-4. **Roster and events**: keep a user list in `KDXClient` from 0x65-0x68/0x6f, expose chat/news pushes as async
-   iterators, add keepalive pings.
-5. **File operations**: create folder, delete, rename, move, copy, info/comments (0x192-0x19b), volume info (0x1a6).
-6. **Accounts and admin** (0x1f6-0x226, 0x96-0xb6): read-only decoding only unless pointed at a server you run.
-7. **Voice chat** (0x3e8-0x3eb) and DCC addresses (0xde/0xdf) - first find out whether audio is UDP.
-8. **Trackers** (names around 0x2bc, unconfirmed), news group admin (0x258-0x25c), error code table (0x10019, 0x3xxxx).
-9. Packaging: PyPI release as `pykdx-client`, CI on Python 3.9-3.13, a small Textual or Tk example UI, refresh
-   `docs/writeup.html` (it describes the earlier state of the project).
+The Rust project's `docs/protocol/messages/` gives the layouts for almost everything below (credit and licence: README).
+1. **Uploads** (415 -> 416, then 417 data and 418 done): upload to a folder you may write to; resume; `upload_from()` API.
+2. **File operations** over the main connection: create folder (402), alias (403), move to trash (405), move (407), rename and
+   attributes (409-411), volume info (422/423), search and catalog (450-453). Status replies: success code 0.
+3. **Accounts and classes** (502-515, 550/551) with `kdx.privileges`; read-only first (class list, account list).
+4. **Chat management**: create/edit/delete chats (200, 201, 217-220), private chats with keys, invites; **news group admin**
+   (600-604) and the news message count / permissions fields.
+5. **Roster and events**: keep a user list in `KDXClient` from 101-104 and 111, expose chat/news pushes as async iterators,
+   reconnect with backoff; remember that Ping does not keep a connection alive (see PROTOCOL.md).
+6. **Server history, user info, connection and process monitors** (150-155, 140-143, 180-183, 800-804) for admin tools.
+7. **View display** (900-905, RGB555 run-length stream), **tracker** (UDP registration + browse, 700-721), **DCC and voice**
+   (222/223, 1000-1003; DCC runs on the client port in the user entry, default 10600).
+8. **Text encoding**: decode UTF-8 with U+FFFD replacement (older peers: 8-bit charset).
+9. Packaging: PyPI release as `pykdx-client`, CI on Python 3.9-3.13, an example UI (Textual or ncurses), refresh
+   `docs/writeup.html`.
+10. Ask the rights holder about publishing the shared table (the private `_story.py` holds only the 1578-byte text; the full
+    table is 1739 bytes, see PROTOCOL.md), then decide how a public release gets it.
 
 ## Step 1 - Decode the login body (0x64 / 0x65)   **mostly DONE (static analysis)**
 Decoded from the Windows exe (`FUN_00403fb0` writer, `FUN_00445440` reader) and confirmed by a byte-exact repack of the real capture:
@@ -47,7 +50,7 @@ the 0x64 body is a *user entry* (28-byte header + icon + nick + status text), an
 - [ ] Unit of the u64 time in 0xcb (0x3a3676a310e is not a Unix-ms timestamp).
 - [ ] **[VERIFY]** Chat event field 3 (`unknown`) and the two zero fields in `ChatSend` - capture with two users, whispers, actions, emotes.
 - [ ] **[VERIFY]** Private messages: is `user_id` in 0x12d the sender or the recipient? Needs two accounts online.
-- [ ] **[VERIFY]** Text encoding (latin-1 vs UTF-8 vs code page) and maximum message length; control characters.
+- [x] Text is UTF-8 from version 1.2 (older peers 8-bit); maximum chat text 0x1000 bytes. Not yet implemented in the library.
 - [x] File area listing and sub-folders (`list_files`, live-verified); error replies (`RequestError`).
 - [x] Transfer connection handshake (live-verified: connect + list).
 - [x] Download data flow (0x19c -> 0x19d -> 0x19e stream), resume and a streaming record reader: live-verified.
@@ -65,6 +68,12 @@ the 0x64 body is a *user entry* (28-byte header + icon + nick + status text), an
 The library passes 17 offline tests (byte-exact replay of a real handshake and real records, loopback client/server) but has **not yet talked to a real server**.
 - [ ] Live test (opt-in, own server, throwaway account): connect -> handshake -> login with a captured profile -> join room 1 -> send/receive chat.
 - [ ] Decide how a user supplies the story blob (`python -m kdx.blob KDXClient.exe`) - legal review: do not ship Haxial's text.
+      UPDATE: the rights holder has allowed the maintainer to reproduce the text in a private repo for hobby use only (not for
+      publishing). It lives in the gitignored `src/kdx/_story.py` on the local branch `story`; the public branch still needs
+      extraction (or the rights holder's wider permission for a public release - worth asking for).
+      Confirmed in the 1620 server code: it **does** enforce the quote check (a mismatch gives error 0x40074 and a disconnect), so
+      an official server cannot be reached without the text. Open question for the maintainers: whether and how to avoid asking
+      users for a Haxial binary (e.g. ask Haxial for permission, or a clean-room server/client pair with its own text).
 - [ ] Reconnect/backoff, timeouts, graceful close, handling of server push before login reply.
 - [ ] Keepalive task (see Step 2).
 - [ ] Example UIs: CLI chat client in `examples/`, then a Textual TUI.

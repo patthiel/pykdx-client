@@ -84,3 +84,21 @@ def test_blob_offset_error_is_specific():
     with pytest.raises(BlobOffsetError) as e:
         make_auth(password_key_words("x"), BlockCipher(password_key("x")), bytes(12), blob, len(blob) - 5)
     assert isinstance(e.value, HandshakeError) and e.value.offset == len(blob) - 5
+
+
+def test_blob_resolve(monkeypatch):
+    import sys
+    import types
+
+    import pytest
+    from kdx import blob as b
+
+    assert b.resolve(b"given") == b"given"
+    monkeypatch.setitem(sys.modules, "kdx._story", None)        # simulate "no private module": import fails
+    with pytest.raises(b.BlobNotFound):
+        b.resolve(None)
+    fake = types.ModuleType("kdx._story")
+    fake.STORY = "hello\xe9"
+    monkeypatch.setitem(sys.modules, "kdx._story", fake)
+    monkeypatch.setattr("kdx._story", fake, raising=False)
+    assert b.bundled() == "hello\xe9".encode("latin-1") and b.resolve() == b.bundled()

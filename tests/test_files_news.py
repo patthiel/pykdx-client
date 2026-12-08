@@ -48,10 +48,22 @@ def test_error_reply_and_time():
 
 
 def test_message_names():
-    from kdx.names import MESSAGE_NAMES, name_of
+    from kdx.names import MESSAGE_NAMES, PROVISIONAL, name_of
     assert name_of(m.T_NEWS_LIST) == "Newsgroup List" and name_of(m.T_CHAT_LIST) == "Chat List"
     assert name_of(m.T_CHAT_TOPIC_CHANGED) == "Chat Topic Changed" and name_of(m.T_FILE_LIST) == "File List"
-    assert name_of(0x9999) == "unknown" and len(MESSAGE_NAMES) >= 140
+    assert name_of(0x9999) == "unknown" and len(MESSAGE_NAMES) >= 160
+    # the reference implementation's numbering, in decimal
+    assert name_of(140) == "Open Connection Monitor" and name_of(180) == "Server History Join"
+    assert name_of(423) == "Set Volume Info" and name_of(450) == "Generate Catalog" and name_of(550) == "Change Own Password"
+    assert name_of(1) == "Status" and 1 in PROVISIONAL
+
+
+def test_privileges():
+    from kdx import privileges as pv
+    p = pv.pack([0, 10, 71])
+    assert pv.has(p, 10) and not pv.has(p, 11) and p[0] == 0x80 and p[1] == 0x20
+    assert pv.names(p) == ["Override", "Download", "Post News"]
+    assert pv.names(pv.pack([2])) == ["bit 2"]
 
 
 def test_server_confirmed_requests():
@@ -99,4 +111,19 @@ def test_names_corrected():
     from kdx.names import name_of
     assert name_of(0x71) == "Get Extra Server Info" and name_of(0x73) == "Get My Address"
     assert name_of(0xAE) == "Shutdown Server" and name_of(0x98) == "Get User Info"
-    assert name_of(0x70) == "unknown"
+    assert name_of(0x70) == "Request Greeting"      # 112: no name in the server table, named by the reference project
+
+
+def test_status_zero_is_success():
+    ok = m.parse_event(m.T_ERROR, struct.pack(">II", 0, 0xC9) + bytes(16), is_reply=True)
+    bad = m.parse_event(m.T_ERROR, struct.pack(">II", 0x10014, 0xC9) + bytes(16), is_reply=True)
+    assert ok.ok and not bad.ok and m.Status is m.ErrorReply
+
+
+def test_blob_table_length_and_checksum():
+    from kdx import blob as b
+    assert b.TABLE_LEN == 1739 and len(b.TABLE_SHA256) == 64
+    marker = b.MARKER + bytes(range(1, 255)) * 8
+    assert b.extract_from_binary(b"junk" + marker + b"\0" * 400)[: len(b.MARKER)] == b.MARKER
+    assert len(b.extract_from_binary(b"junk" + marker + b"\0" * 400)) == min(b.TABLE_LEN, len(marker) + 400)
+    assert b.is_complete(b"x" * 1739) is False

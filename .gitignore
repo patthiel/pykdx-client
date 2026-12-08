@@ -6,6 +6,8 @@ __pycache__/
 *.exe
 *.lexe
 story.bin
+# private fork only: the shared text, used with the rights holder's permission. NEVER commit it to a published branch.
+src/kdx/_story.py
 *.pcap
 profile.bin
 .DS_Store

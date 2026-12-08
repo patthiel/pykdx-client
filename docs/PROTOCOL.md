@@ -224,7 +224,7 @@ traffic all match (see `kdx.names.MESSAGE_NAMES`, `kdx.names.name_of`). Highligh
 
 | Block | Contents |
 |---|---|
-| 0x64.. | Set Identity (our user entry), User List/Changed/Joined/Departed, Server Info/Icon/Greeting, Ping 0x6c / Pong 0x6d, Set Mini User Icon 0x6e (status change), Mini User Icon Changed 0x6f. **Not contiguous after 0x6f**: Get/Extra Server Info 0x71/0x72, Get My Address / Your Address 0x73/0x74, Disconnect User/Message 0x96/0x97, Get/User Info 0x98/0x99, Send/Rcv Broadcast 0x9a/0x9b, Get/Set Server Settings 0xaa-0xad, Shutdown 0xae, Upgrade 0xaf, Connection Monitor 0xb4.. |
+| 0x64.. | Set Identity (our user entry), User List/Changed/Joined/Departed, Server Info/Icon/Greeting, Ping 0x6c / Pong 0x6d, Set Mini User Icon 0x6e (status change), Mini User Icon Changed 0x6f. **Not contiguous after 0x6f**: Get/Extra Server Info 0x71/0x72, Get My Address / Your Address 0x73/0x74, Disconnect User/Message 0x96/0x97, Get/User Info 0x98/0x99, Send/Rcv Broadcast 0x9a/0x9b, Get/Set Server Settings 0xaa-0xad, Shutdown 0xae, Upgrade 0xaf, Server History 0xb4-0xb7 (180-183), Connection Monitor 0x8c-0x8f (140-143) |
 | 0xc8.. | Create Private Chat 0xc8, Delete Chat 0xc9, Join 0xca, Window Info 0xcb, Leave 0xcc, user joined/departed 0xcd/0xce, chat text 0xcf/0xd0, Set Topic 0xd1, Topic Changed 0xd2, Invite 0xd3, Invitation 0xd4, Get/Chat List 0xd6/0xd7, Create Chat 0xd9, Get/Chat Info 0xda/0xdb, Set Chat 0xdc, Chat Deleted 0xdd, DCC addresses 0xde/0xdf |
 | 0x12c.. | Send Private Message, Incoming Private Message |
 | 0x190.. | File area: list, create folder/alias, delete, trash, rename, move, copy, info, download (3 phases), upload (4 phases), speed limit, volume info, catalog, search |
@@ -293,13 +293,65 @@ API: `KDXClient.download(path, offset)`, `download_to(path, local, resume=True, 
 | 0x71 C->S | needs access bit 0x04 at +0x4b: reply 0x72 = 0x30-byte header (start time, now, uptime seconds, ...) + a length-prefixed string |
 | 0x96-0x9b | Disconnect User (admin) / Disconnect Message; Get User Info / User Info; Send / Receive Broadcast |
 | 0xaa-0xaf | admin: Get/Set Server Settings (the body is the server's settings file, `KDXServer.stg`), Shutdown Server (body: `u16` mode (1-7) + message; the server broadcasts the message with 0x97 and exits after 5 s), Upgrade Server Software |
-| 0xb4, 0xb6 | Connection Monitor open/close (admin; reply 0xb5 lists connections) |
+| 0xb4-0xb7 | Server History: join (0xb4) / join reply (0xb5, the stored records) / leave (0xb6) / record added (0xb7); needs the "View Server History" privilege. The Connection Monitor is 0x8c-0x8f (140-143). |
 
 The admin messages are documented from the server code only. They can shut down or reconfigure a server and must never
 be sent to a server you do not run.
 
 ## Known quirks
-* **Blob offset beyond the text**: roughly one handshake in six, a 1620 server asked for a quote at an offset past the
-  end of the 1578-byte shared text (1638 seen). `BlobOffsetError`; the client retries. Cause unknown (the server derives
-  the range from a caller-supplied length).
-* **Rate limiting**: bursts of handshakes get the connection refused or closed before the hello.
+* **Rate limiting** (documented precisely by the Rust project, and we hit it): per source address, the 31st connection in a
+  300 s window blocks the address for 3600 s; the server also closes new connections silently when 6 are already open from
+  one address. Stay well below 30 connections per five minutes and one at a time.
+* **Ping does not keep a connection alive**: every message resets the sender's idle timer *except* Ping (108), Get Connection
+  Monitor Info (142) and Get News Message (609).
+
+
+## Cross-check against the Rust implementation (github.com/scottanderson/kdx)
+An independent implementation of the same protocol (MIT or Apache-2.0, by Scott Anderson) documents its protocol in
+`docs/protocol/`. We compared every layout we had decoded with it and used it to settle open questions. No code was
+copied; only protocol facts are recorded here. Where an earlier section of this file disagrees with this one, **this
+section wins**.
+
+### Settled
+* **The shared table is 1739 bytes, not 1578**: the text, a NUL, then 160 more bytes of the original binaries, identical in
+  every build (SHA-256 `4fca7636...b9e7`, checked by us against the server and both clients). The server picks a challenge
+  offset up to 1719, so a copy that stops at the NUL cannot answer offsets 1559-1719. This was the cause of the intermittent
+  "blob offset beyond our blob" failure (about one handshake in ten). `kdx.blob.extract_from_*` now returns all 1739 bytes
+  (`kdx.blob.is_complete` checks the hash).
+* **0x69 Server Info @0x24 is our own user id** (also the id the transfer connection's hello carries). `KDXClient.user_id`
+  comes from there; the "which list entry am I" workaround is only a fallback.
+* **Type 1 is "Status"**: `code 0` is *success* (many requests answer with a success Status), anything else is an error.
+  `KDXClient.request` raises `RequestError` only for non-zero codes.
+* **Download flag byte** (offset 0x17): bit 0 = *plain* (unencrypted) data, which needs the "Disable Encryption" privilege
+  (bit 65); that is why the official client's default was refused for a guest. Data is encrypted otherwise.
+* **The empty second 0x19e record** is the (empty) resource fork: one 0x19e per fork, data fork first.
+* **Times**: in a file entry @0x08 is *created* and @0x10 is *modified*; in the download header @0x18 is created and @0x20
+  modified. Both are milliseconds since 1900-01-01 UTC.
+* **User entry**: @0x0a is the client's listening port for client-to-client connections (default 10600; 0 = none), the three
+  colours are text, background and account (class) colour, flags bit 2 = fade background into the text colour.
+* **News group list**: the u16 @0x10 is the group's *message count* (it matched the posts returned); in a posts reply the u32
+  @4 is the caller's *permissions* (1 post, 2 delete any, 4 read).
+* **Chat**: the second word of a join request / list entry / invitation is a *key* (for private chats).
+* **0x70 (112) asks the server to resend the greeting (0x6b)**; **0x76 (118)** is a registration notice (the client reports the
+  length of its stored purchase certificate; the server keeps 1 = registered, 2 = not, and later nags unregistered users).
+* **Type numbers** (decimal, request N is answered by N+1 or a Status): session 100-118, monitor 140-143, administration
+  150-175, history 180-183 (kinds 184-191), chat 200-223, private message 300/301, files 400-423 and 450-453, accounts
+  502-515 and 550-551, news 600-614, tracker 700-721, processes 800-804, view display 900-905, voice 1000-1003, folder access
+  1100-1107. `kdx.names` has all of them.
+* **Handshake details**: hello version 1 (0 = too old, >1 = too new), sub-version 0x10 client / 0x20 server / 0x30 tracker;
+  proof status 0x10 ok, 2 unknown protocol, 3 peer too old, 4 peer too new; error codes 0x40070 auth failed, 0x40071 unknown
+  protocol, 0x40072/0x40073 too old/new, 0x40074 invalid data (also a self-connection), 0x40075 limit exceeded, 0x40077 flood
+  block. The empty login name is the `guest` account; `00` + user id attaches a transfer connection (same IP only).
+* **Limits**: a client's records to a server are capped at 0x20000 bytes (the server rejects more with 0x40075), a server's
+  to a client at 0x100000; chat text 0x1000; broadcast 0x800; news body 0x4000, subject 0x80; hello 0x800. Transfer data
+  records (0x19e / 0x1a1) carry a single header for a whole fork and are exempt.
+* **Privileges**: a 128-bit big-endian set; `kdx.privileges` has the bit names (e.g. 10 Download, 11 Upload, 71 Post News,
+  65 Disable Encryption).
+* **Text**: UTF-8 from version 1.2 on (older peers use an 8-bit charset); invalid sequences should decode to U+FFFD.
+
+### Layouts available but not implemented yet
+File operations (402 create folder, 403 alias, 405 move to trash, 407 move, 409-411 info/rename, 422/423 volume info),
+upload (415-418), catalog/search (450-453), accounts and classes (502-515, 550), news group admin (600-604), chats
+(217-220 create/edit), user info (152/153), history (180-183), process monitor, folder access (1100-1107), the
+view display (903 RGB555 run-length stream), tracker protocol (UDP registration and browse), DCC and voice. See the Rust
+project's `docs/protocol/messages/` for the layouts and `TODO.md` for the plan.

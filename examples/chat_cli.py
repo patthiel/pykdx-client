@@ -1,14 +1,21 @@
-"""Tiny line-oriented chat client.  usage: chat_cli.py HOST ACCOUNT PASSWORD KDXClient.exe profile.bin"""
+"""Tiny line-oriented chat client.
+
+usage: chat_cli.py HOST [NICK [ACCOUNT PASSWORD]]      (no account = guest login)
+
+The handshake needs the shared text: set KDX_CLIENT_EXE=/path/to/KDXClient.exe (extracted once), unless this
+checkout bundles it (private forks only; see AGENTS.md).
+"""
+import os
 import asyncio
 import sys
 
 import kdx
 
 
-async def main(host, account, password, exe, profile_path):
-    blob = kdx.blob.extract_from_file(exe)
-    profile = open(profile_path, "rb").read()
-    async with kdx.KDXClient(host, account=account, password=password, blob=blob, profile=profile) as c:
+async def main(host, nick="pykdx", account="", password=""):
+    exe = os.environ.get("KDX_CLIENT_EXE")
+    blob = kdx.blob.extract_from_file(exe) if exe else None
+    async with kdx.KDXClient(host, account=account, password=password, blob=blob, nick=nick) as c:
         await c.login()
         await c.join_chat(1)
 
@@ -30,4 +37,6 @@ async def main(host, account, password, exe, profile_path):
 
 
 if __name__ == "__main__":
-    asyncio.run(main(*sys.argv[1:6]))
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    asyncio.run(main(*sys.argv[1:5]))

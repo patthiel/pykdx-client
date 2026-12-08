@@ -7,7 +7,7 @@ from kdx import messages as m
 
 # Header taken from the real capture (icon omitted; lengths adjusted).
 def sample():
-    return m.UserEntry(state=6, icon_id=0x296A, color_b=bytes.fromhex("7923d0"), flags=4,
+    return m.UserEntry(state=6, client_port=0x296A, background_color=bytes.fromhex("7923d0"), flags=4,
                        icon=bytes(range(200)), nick=b"Tj", status=b"hello there")
 
 
@@ -27,7 +27,7 @@ def test_user_list_alignment():
 
 def test_login_reply_fields():
     e = sample()
-    e.user_id, e.color_c = 0x1073, bytes.fromhex("03ff00")
+    e.user_id, e.account_color = 0x1073, bytes.fromhex("03ff00")
     r = m.LoginReply.parse(e.pack().ljust(len(e.pack()) + 3 & ~3, b"\0"))
     assert (r.user_id, r.access) == (0x1073, 0x03FF)
 

@@ -33,10 +33,9 @@ state on a server, so they were only checked byte-for-byte against the server's 
 ## Things learned the hard way
 * A server rate-limits bursts of handshakes (it stopped answering after roughly 35 in a short time).  Connect one at a
   time with pauses.
-* The server sometimes asks for a quote of the shared text at an offset beyond the text we hold (about 1 handshake in
-  6; offset 1638 against a 1578-byte text).  The client retries on a fresh connection.  The cause is unknown: the
-  server's range comes from a length field that is set by the caller (`FUN_0808529c`), with a default text of
-  "All your base are belong to us!" when none is given.
+* The shared table is 1739 bytes, not the 1578 bytes of text we first extracted: the server picks offsets up to 1719.
+  Found by cross-checking with the independent Rust implementation; the extractor now reads all 1739 bytes. The client
+  still retries on a fresh connection if a copy is short.
 * The message-name table in the server is **not** contiguous in its first block (0x64-0xb6); only anchored names are used.
 * KDX times are milliseconds since 1900-01-01 UTC.
 * Both programs were built with CodeWarrior (Metrowerks) in the early 2000s: big-endian fields, Pascal strings,
@@ -46,6 +45,12 @@ state on a server, so they were only checked byte-for-byte against the server's 
 The 0x19d header is fully mapped (`DownloadHeader`), the record reader can stream a record larger than 256 KiB
 (`Chunk`), and `KDXClient.download` / `download_to` (with resume) were verified live, including a valid-zip check and a
 resumed partial file. `examples/download.py` shows the use.
+
+## Update: cross-check with the Rust implementation
+Another team (github.com/scottanderson/kdx, MIT/Apache-2.0) implemented the same protocol with a Rust client and detailed docs.
+Comparing the two settled the 1739-byte table, our own user id, Status success codes, the download flag, the file and news
+time and count fields, the type numbering and the privilege bits (see the "Cross-check" section of `PROTOCOL.md`). Our
+independent decoding matched theirs on every user, chat, file, news, transfer and handshake layout we had.
 
 ## Suggested next steps
 See the "Next" list at the top of `TODO.md`.

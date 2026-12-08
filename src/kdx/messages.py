@@ -88,15 +88,15 @@ class UserEntry:
     ``FUN_00445440`` (reader) of KDXClient 1600::
 
         0x00 u32  user_id            (client sends 0; the server fills it in)
-        0x04 u8   state              (sent 0x06 by the test client; 2 = shown for a departed user; meaning of the rest unknown)
+        0x04 u8   state              (the status icon, changed with 0x6e: 0 = back, 1 = away; the test client sent 6)
         0x05..09  reserved           (zero)
-        0x0a u16  icon_id            (0x296a in the capture; client field +0xa48 - purpose unverified)
+        0x0a u16  client_port        (the port the client listens on for client-to-client connections, default 10600; 0 = none)
         0x0c u16  icon_len           (length of ``icon``)
-        0x0e rgb  color_a            (3 bytes; 000000 in the capture)
-        0x11 rgb  color_b            (3 bytes; 7923d0 = the account's chosen colour)
-        0x14 rgb  color_c            (client sends 000000; the server returns 03ff00 -
-                                      shown as a colour by the reader, but it may be an access class)
-        0x17 u8   flags              (bit 2 = 0x04 set in the capture, bit 1 = 0x02 toggles something)
+        0x0e rgb  text_color         (3 bytes R,G,B: colour of the nick and info text)
+        0x11 rgb  background_color   (3 bytes: row background)
+        0x14 rgb  account_color      (client sends 000000; the server fills in the colour of the account's class)
+        0x17 u8   flags              (bit 2 set by the client = fade the background into the text colour; bit 1 set by the
+                                      server on its own marker)
         0x18 u8   extra_len          (length of ``extra``; 0 in the capture)
         0x19 u8   nick_len           (<= 63)
         0x1a u8   status_len         (<= 127)
@@ -108,10 +108,10 @@ class UserEntry:
     """
     user_id: int = 0
     state: int = 0
-    icon_id: int = 0
-    color_a: bytes = b"\0\0\0"
-    color_b: bytes = b"\0\0\0"
-    color_c: bytes = b"\0\0\0"
+    client_port: int = 0
+    text_color: bytes = b"\0\0\0"
+    background_color: bytes = b"\0\0\0"
+    account_color: bytes = b"\0\0\0"
     flags: int = 0
     nick: bytes = b""
     status: bytes = b""
@@ -121,13 +121,13 @@ class UserEntry:
     def pack(self) -> bytes:
         if len(self.nick) > 63 or len(self.status) > 127 or len(self.extra) > 255 or len(self.icon) > 0xFFFF:
             raise ValueError("field too long")
-        for c in (self.color_a, self.color_b, self.color_c):
+        for c in (self.text_color, self.background_color, self.account_color):
             if len(c) != 3:
                 raise ValueError("colours are 3 bytes")
         head = bytearray(USER_HEADER)
         struct.pack_into(">IB", head, 0, self.user_id, self.state)
-        struct.pack_into(">HH", head, 0x0A, self.icon_id, len(self.icon))
-        head[0x0E:0x11], head[0x11:0x14], head[0x14:0x17] = self.color_a, self.color_b, self.color_c
+        struct.pack_into(">HH", head, 0x0A, self.client_port, len(self.icon))
+        head[0x0E:0x11], head[0x11:0x14], head[0x14:0x17] = self.text_color, self.background_color, self.account_color
         head[0x17], head[0x18], head[0x19], head[0x1A] = self.flags, len(self.extra), len(self.nick), len(self.status)
         return bytes(head) + self.icon + self.extra + self.nick + self.status
 
@@ -147,8 +147,8 @@ class UserEntry:
         p += icon_len + extra_len
         user_id, state = struct.unpack_from(">IB", h, 0)
         return cls(
-            user_id=user_id, state=state, icon_id=struct.unpack_from(">H", h, 0x0A)[0],
-            color_a=bytes(h[0x0E:0x11]), color_b=bytes(h[0x11:0x14]), color_c=bytes(h[0x14:0x17]),
+            user_id=user_id, state=state, client_port=struct.unpack_from(">H", h, 0x0A)[0],
+            text_color=bytes(h[0x0E:0x11]), background_color=bytes(h[0x11:0x14]), account_color=bytes(h[0x14:0x17]),
             flags=h[0x17], nick=data[p:p + min(nick_len, 63)],
             status=data[p + nick_len:p + nick_len + min(status_len, 127)], icon=icon, extra=extra,
         ), total
@@ -156,6 +156,12 @@ class UserEntry:
     @classmethod
     def parse(cls, body: bytes) -> "UserEntry":
         return cls.parse_at(body, 0)[0]
+
+    # names used before the reference implementation settled them
+    icon_id = property(lambda self: self.client_port)
+    color_a = property(lambda self: self.text_color)
+    color_b = property(lambda self: self.background_color)
+    color_c = property(lambda self: self.account_color)
 
     def icon_bitmap(self):
         """The icon decoded as a :class:`kdx.image.Bitmap` (32x32), or ``None`` if there is no icon."""
@@ -205,8 +211,8 @@ class LoginReply:
 
     @property
     def access(self) -> int:
-        """u16 at body[20:22] (0x03ff for the test account); see :class:`UserEntry` colour_c."""
-        return struct.unpack(">H", self.users[0].color_c[:2])[0]
+        """u16 at body[20:22] (0x03ff for the test account); the account colour 03ff00 (:class:`UserEntry`)."""
+        return struct.unpack(">H", self.users[0].account_color[:2])[0]
 
     @property
     def profile(self) -> bytes:
@@ -251,7 +257,7 @@ class ServerInfo:
 
         0x00 32 bytes  server key: the Twofish key of *transfer connections* (see :class:`kdx.client.TransferClient`)
         0x20 u32       file-transfer port (0 = use the main port)
-        0x24 u32       session token, sent in the transfer connection's hello
+        0x24 u32       OUR OWN user id (also what the transfer connection's hello carries)
         0x28 u16       server version (0x0640 = 1600 matches the client; 1620 seen; lower/higher makes the client warn)
         0x2a u8        unknown
         0x46 u16       compared with 2 (protocol revision?)
@@ -270,6 +276,11 @@ class ServerInfo:
     @property
     def server_key(self) -> bytes:
         return self.server_id
+
+    @property
+    def user_id(self) -> int:
+        """Our own user id on this server (bytes 0x24-0x27)."""
+        return struct.unpack(">I", self.session)[0]
 
     @classmethod
     def parse(cls, body: bytes) -> "ServerInfo":
@@ -395,7 +406,7 @@ class ChatInfo:
     """One entry of a chat list (0xd7), decoded from ``FUN_0042fa30`` and checked against a live server.  Big-endian::
 
         0x00 u32 chat_id          (what you pass to 0xca to join)
-        0x04 u32 sub_id           (second half of the join request; 0 for public chats)
+        0x04 u32 key              (second half of the join request; 0 for public chats, needed for private ones)
         0x08 u32 ?                (zero)
         0x0c u16 ?                (zero)
         0x0e u16 flags            (CHAT_PRIVATE, CHAT_VOICE)
@@ -404,7 +415,7 @@ class ChatInfo:
         0x14 name, description;  entry padded to 4 bytes
     """
     chat_id: int
-    sub_id: int
+    key: int
     flags: int
     user_count: int
     name: bytes
@@ -419,7 +430,7 @@ class ChatInfo:
         return bool(self.flags & CHAT_VOICE)
 
     def pack(self) -> bytes:
-        raw = struct.pack(">IIIHHHBB", self.chat_id, self.sub_id, 0, 0, self.flags, self.user_count,
+        raw = struct.pack(">IIIHHHBB", self.chat_id, self.key, 0, 0, self.flags, self.user_count,
                           len(self.name), len(self.description)) + self.name + self.description
         return raw + bytes(-len(raw) % 4)
 
@@ -467,13 +478,13 @@ class ChatDeleted:
 class ChatInvite:
     """S->C 0xd4 "Chat Invitation", layout confirmed from the server's builder (``FUN_080591ac``).  Big-endian::
 
-        0x00 u32 chat_id   0x04 u32 sub_id   0x08 u32 inviter user_id
+        0x00 u32 chat_id   0x04 u32 key (for joining it)   0x08 u32 inviter user_id
         0x0e u16 invitee_count   0x10 u16 chat flags
         0x18 u8 message_len   0x19 u8 name_len   0x1a u8 topic_len
         0x1c message, chat name, chat topic
     """
     chat_id: int
-    sub_id: int
+    key: int
     inviter_id: int
     invitee_count: int
     flags: int
@@ -582,13 +593,19 @@ def to_datetime(ms: int):
 
 @dataclass
 class ErrorReply:
-    """S->C type 1: a request failed.  ``[u32 code][u32 request_type][..]``.
+    """S->C type 1 "Status": the answer to a request that has no reply message of its own.
+    ``[u32 code][u32 request_type][16 bytes ?]``.
 
-    Seen: code 0x1000a for a malformed request (the client uses the same number as its "bad data" exception).
-    The meaning of the remaining 16 bytes is unknown."""
+    ``code`` 0 means success (the reference implementation documents many requests that answer with a success Status,
+    e.g. creating a folder or deleting a chat); anything else is an error such as 0x1000a (malformed request),
+    0x10014 (permission denied) or 0x1000c (not found).  ``request_type`` echoes what was asked."""
     code: int
     request_type: int
     rest: bytes = b""
+
+    @property
+    def ok(self) -> bool:
+        return self.code == 0
 
     @classmethod
     def parse(cls, body: bytes) -> "ErrorReply":
@@ -606,6 +623,8 @@ ERROR_NAMES = {
     0x10014: "permission denied (access class)",
     0x30068: "folder or file not found",
 }
+
+Status = ErrorReply   # the official name of record type 1
 
 FILE_FOLDER = 0x02    # FileEntry.flags (low byte)
 FILE_ALIAS = 0x40
@@ -627,12 +646,12 @@ class FileEntry:
     """One entry of a folder listing (0x191), decoded from ``FUN_00420fc0`` and checked live.  Big-endian::
 
         0x00 u64 size            (4096 for folders here)
-        0x08 u64 modified        (KDX time, see :func:`to_datetime`)
-        0x10 u64 time2           (probably created)
+        0x08 u64 created         (KDX time, see :func:`to_datetime`)
+        0x10 u64 modified        (later than created for edited folders)
         0x18 u64 ?               (zero)
         0x20 u32 flags           (low byte: 0x02 folder, 0x01 plain file, 0x40 alias; 0x01000000 seen on upload folders)
         0x24 u32 ?, 0x28 u32 ?   (zero)
-        0x2c u16 ?               0x2e u16 item_count (0xffff = unknown)   0x30 u16 icon_id   0x32 u16 ?
+        0x2c u16 ?               0x2e u16 item_count (0xffff = unknown)   0x30 u16 access_item   0x32 u16 ?
         0x34 u8 kind             (type code: 3 folder, 4 drop box, 16 text, 61 zip seen; the client maps it to a type name)
         0x35 u8 name_len  0x36 u8 type_len  0x37 u8 comment_len
         0x38 name, type_text, comment ;  entry padded to 4 bytes
@@ -640,8 +659,8 @@ class FileEntry:
     """
     name: bytes
     size: int
+    created: int
     modified: int
-    time2: int
     flags: int
     item_count: int
     icon_id: int
@@ -658,7 +677,7 @@ class FileEntry:
         return bool(self.flags & FILE_ALIAS)
 
     def pack(self) -> bytes:
-        raw = struct.pack(">QQQQIIIHHHHBBBB", self.size, self.modified, self.time2, 0, self.flags, 0, 0, 0,
+        raw = struct.pack(">QQQQIIIHHHHBBBB", self.size, self.created, self.modified, 0, self.flags, 0, 0, 0,
                           self.item_count, self.icon_id, 0, self.kind, len(self.name), len(self.type_text),
                           len(self.comment)) + self.name + self.type_text + self.comment
         return raw + bytes(-len(raw) % 4)
@@ -684,11 +703,11 @@ class FileList:
             size = (nl + tl + cl + 0x3B) & ~3
             if len(body) - p < size:
                 raise ValueError("truncated file list")
-            sz, mod, t2 = struct.unpack_from(">QQQ", body, p)
+            sz, created, mod = struct.unpack_from(">QQQ", body, p)
             flags = struct.unpack_from(">I", body, p + 0x20)[0]
             count, icon = struct.unpack_from(">HH", body, p + 0x2E)
             q = p + 0x38
-            out.append(FileEntry(body[q:q + nl], sz, mod, t2, flags, count, icon, body[p + 0x34],
+            out.append(FileEntry(body[q:q + nl], sz, created, mod, flags, count, icon, body[p + 0x34],
                                  body[q + nl:q + nl + tl], body[q + nl + tl:q + nl + tl + cl]))
             p += size
         return cls(out)
@@ -701,18 +720,18 @@ class FileList:
 class NewsGroup:
     """One newsgroup in a 0x25e list, decoded from ``FUN_00435090`` and checked live::
 
-        0x00 u64 time (last activity?)  0x08 u32 group_id  0x0c u32 ?  0x10 u16 flags (6,3,1,2 seen as a guest;
-        bits are access-related: read / post, exact meaning unverified)  0x12 u16 ?  0x14 u16 ?
+        0x00 u64 time (last activity?)  0x08 u32 group_id  0x0c u32 ?  0x10 u16 message_count (matches the posts
+        returned for the group)  0x12 u16 ?  0x14 u16 ?
         0x16 u8 name_len (<=63)  0x17 u8 desc_len (<=127)  0x18 name, description; padded to 4 bytes
     """
     group_id: int
     time: int
-    flags: int
+    message_count: int
     name: bytes
     description: bytes
 
     def pack(self) -> bytes:
-        raw = struct.pack(">QIIHHHBB", self.time, self.group_id, 0, self.flags, 0, 0, len(self.name),
+        raw = struct.pack(">QIIHHHBB", self.time, self.group_id, 0, self.message_count, 0, 0, len(self.name),
                           len(self.description)) + self.name + self.description
         return raw + bytes(-len(raw) % 4)
 
@@ -736,8 +755,8 @@ class NewsGroupList:
             if len(body) - p < size:
                 raise ValueError("truncated newsgroup list")
             t, gid = struct.unpack_from(">QI", body, p)
-            flags = struct.unpack_from(">H", body, p + 0x10)[0]
-            out.append(NewsGroup(gid, t, flags, body[p + 0x18:p + 0x18 + nl], body[p + 0x18 + nl:p + 0x18 + nl + dl]))
+            count = struct.unpack_from(">H", body, p + 0x10)[0]
+            out.append(NewsGroup(gid, t, count, body[p + 0x18:p + 0x18 + nl], body[p + 0x18 + nl:p + 0x18 + nl + dl]))
             p += size
         return cls(out)
 
@@ -790,16 +809,18 @@ class NewsPost:
 @dataclass
 class NewsPostList:
     """S->C 0x260 (reply to ``[u32 group_id]`` 0x25f): ``[u32 group_id][u32 flags][u32 ?][u32 count][NewsPost]*``.
-    ``flags`` was 5 for both groups tried (the client tests bits 1, 2 and 4: access/permission bits)."""
+    ``permissions`` are the caller's rights on the group: 1 post, 2 delete any, 4 read (5 = post + read for a guest)."""
     group_id: int
-    flags: int
+    permissions: int
     posts: list
+
+    flags = property(lambda self: self.permissions)   # old name
 
     @classmethod
     def parse(cls, body: bytes) -> "NewsPostList":
         if len(body) < 16:
             raise ValueError("short")
-        gid, flags, _, count = struct.unpack_from(">IIII", body)
+        gid, permissions, _, count = struct.unpack_from(">IIII", body)
         if count > 0xFFFF:
             raise ValueError("implausible post count")
         p, out = 16, []
@@ -807,7 +828,7 @@ class NewsPostList:
             post, size = NewsPost.parse_at(body, p)
             out.append(post)
             p += size
-        return cls(gid, flags, out)
+        return cls(gid, permissions, out)
 
 
 @dataclass
@@ -893,18 +914,18 @@ class DownloadRequest:
     official client and the server's parser::
 
         0x00 u64 start offset of the data fork   0x08 u64 start offset of the second (resource) fork,
-        0xFFFFFFFFFFFFFFFF = skip it   0x10 u32 0  0x14 u16 0  0x16 u8 0   0x17 u8 flag (0 works for a guest; the official
-        client's default 1 needs an extra access bit: error 0x10014)   0x18 path (see pack_path)
+        0xFFFFFFFFFFFFFFFF = skip it   0x10 u32 0  0x14 u16 0  0x16 u8 0   0x17 u8 options: bit 0 = *plain* (unencrypted) data, which
+        needs the privilege "Disable Encryption" (bit 65); a guest is refused with 0x10014   0x18 path (see pack_path)
     The server answers 0x19d (sizes, times, names) and then streams the data as a 0x19e record.  Verified live with flag 0:
     0x19d, one 0x19e per chunk, then an empty 0x19e.
     """
     path: tuple
     offset: int = 0
     rsrc_offset: int = 0xFFFFFFFFFFFFFFFF
-    flag: int = 0
+    plain: bool = False
 
     def pack(self) -> bytes:
-        return struct.pack(">QQIHBB", self.offset, self.rsrc_offset, 0, 0, 0, self.flag) + pack_path(self.path)
+        return struct.pack(">QQIHBB", self.offset, self.rsrc_offset, 0, 0, 0, 1 if self.plain else 0) + pack_path(self.path)
 
 
 @dataclass
@@ -915,7 +936,7 @@ class DownloadHeader:
         0x00 u64 size          full size of the data fork (NOT the amount still to come)
         0x08 u64 rsrc_size     size of the resource fork (0 on this server)
         0x10 u64 0
-        0x18 u64 modified      KDX time          0x20 u64 created (equal to modified here)
+        0x18 u64 created       KDX time          0x20 u64 modified
         0x28 u64 0             0x30 u32 1 (meaning unknown)   0x34..0x47 zeros
         0x48 u8 name_len   0x49 u8 type_len   0x4a u8 comment_len   0x4b u8 ?
         0x4c name, type (a MIME-style string such as ``text/plain`` or ``archive/zip``), comment
@@ -923,8 +944,8 @@ class DownloadHeader:
     """
     size: int
     rsrc_size: int
-    modified: int
     created: int
+    modified: int
     name: bytes
     mime: bytes
     comment: bytes = b""
@@ -935,17 +956,17 @@ class DownloadHeader:
         if len(body) < 0x4C:
             raise ValueError("short")
         size, rsrc = struct.unpack_from(">QQ", body, 0)
-        modified, created = struct.unpack_from(">QQ", body, 0x18)
+        created, modified = struct.unpack_from(">QQ", body, 0x18)
         n, t, c = body[0x48], body[0x49], body[0x4A]
         if len(body) < 0x4C + n + t + c:
             raise ValueError("short")
         p = 0x4C
-        return cls(size, rsrc, modified, created, body[p:p + n], body[p + n:p + n + t], body[p + n + t:p + n + t + c])
+        return cls(size, rsrc, created, modified, body[p:p + n], body[p + n:p + n + t], body[p + n + t:p + n + t + c])
 
     def pack(self) -> bytes:
         head = bytearray(0x4C)
         struct.pack_into(">QQ", head, 0, self.size, self.rsrc_size)
-        struct.pack_into(">QQ", head, 0x18, self.modified, self.created)
+        struct.pack_into(">QQ", head, 0x18, self.created, self.modified)
         struct.pack_into(">I", head, 0x30, 1)
         head[0x48], head[0x49], head[0x4A] = len(self.name), len(self.mime), len(self.comment)
         return bytes(head) + self.name + self.mime + self.comment

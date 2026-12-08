@@ -30,7 +30,7 @@ async def fake_server(reader, writer, blob, pw, log):
             log.append(rec.type)
             if rec.type == m.T_LOGIN:
                 e = m.UserEntry.parse(rec.body)
-                e.user_id, e.color_c = 0x1073, bytes.fromhex("03ff00")
+                e.user_id, e.account_color = 0x1073, bytes.fromhex("03ff00")
                 raw = e.pack()
                 writer.write(rw.pack(m.T_LOGIN_REPLY, raw + bytes(-len(raw) % 4))[1])
             elif rec.type == m.T_CHAT_JOIN:
